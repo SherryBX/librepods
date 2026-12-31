@@ -343,4 +343,18 @@
     <string name="high_heart_rate">心率过高</string>
     <string name="hrm_alert_warning">此提醒目前不会考虑运动或体力活动的影响，仅供参考，不构成医疗建议。</string>
     <string name="heart_rate_alerts_disabled_warning">提醒已关闭，直到重新连接或重新开启心率监测为止。</string>
+    <string name="digital_crown">数码旋钮</string>
+    <string name="digital_crown_description">选择调高音量时数码旋钮的旋转方向。</string>
+    <string name="crown_back_to_front">从后向前</string>
+    <string name="crown_front_to_back">从前向后</string>
+    <string name="noise_control_button_cycle">噪声控制按钮循环切换</string>
+    <string name="noise_control_button_cycle_description">选择按下噪声控制按钮时在哪些聆听模式之间循环切换。</string>
+    <string name="headset_finish">耳机外观配色</string>
+    <string name="headset_finish_description">选择主界面、灵动岛和弹窗中显示的耳机配色图片。</string>
+    <string name="finish_auto">自动（默认紫色）</string>
+    <string name="finish_purple">紫色</string>
+    <string name="finish_midnight">午夜色</string>
+    <string name="finish_starlight">星光色</string>
+    <string name="finish_blue">蓝色</string>
+    <string name="finish_orange">橙色</string>
 </resources>

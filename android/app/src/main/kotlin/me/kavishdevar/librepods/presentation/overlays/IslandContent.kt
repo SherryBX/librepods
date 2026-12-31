@@ -1,6 +1,8 @@
 package me.kavishdevar.librepods.presentation.overlays
 
+import android.os.SystemClock
 import android.util.Log
+import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -15,8 +17,12 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -49,6 +55,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.imageResource
 import androidx.compose.ui.res.stringResource
@@ -78,10 +85,14 @@ fun IslandContent(
     reversed: Boolean,
     otherDeviceName: String?,
 
+    iconName: String = "AirPodsMax",
+    @DrawableRes primaryImageRes: Int = coreR.drawable.img_airpods_max_2_purple,
+
     islandSettings: IslandSettings,
     islandState: IslandState,
 
     openApp: () -> Unit = {},
+    onReverseAction: () -> Unit = {},
     changeState: (IslandState, Boolean) -> Unit = { _, _ ->},
     onClosed: () -> Unit = {},
     resetTimer: () -> Unit = {},
@@ -199,6 +210,11 @@ fun IslandContent(
         islandSettings.offsetY < 150f
 
     val animationCoroutineScope = rememberCoroutineScope()
+    val resources = LocalContext.current.resources
+    val primaryBitmap = remember(primaryImageRes, resources) {
+        ImageBitmap.imageResource(resources, primaryImageRes)
+    }
+    var lastTimerResetAt = remember { 0L }
 
     Box(
         modifier = Modifier
@@ -220,7 +236,11 @@ fun IslandContent(
                     awaitPointerEventScope {
                         while (true) {
                             awaitPointerEvent()
-                            resetTimer()
+                            val now = SystemClock.uptimeMillis()
+                            if (now - lastTimerResetAt >= 300L) {
+                                lastTimerResetAt = now
+                                resetTimer()
+                            }
                         }
                     }
                 }
@@ -299,14 +319,14 @@ fun IslandContent(
                 ) {
                     if (it) {
                         Icon(
-                            imageVector = LocalIcons.current.AirPodsPro3,
+                            imageVector = LocalIcons.current.fromName(iconName) ?: LocalIcons.current.AirPodsMax,
                             contentDescription = null,
                             tint = textColor,
                             modifier = Modifier.fillMaxHeight(0.8f)
                         )
                     } else {
                         Image(
-                            bitmap = ImageBitmap.imageResource(coreR.drawable.img_airpods_pro_2_buds), // TODO: use correct icon for model
+                            bitmap = primaryBitmap,
                             contentDescription = null,
                             modifier = Modifier
                                 .heightIn(max = 64.dp)
@@ -355,69 +375,89 @@ fun IslandContent(
                 val showRing = currentBatteryStyle == OverlayBatteryStyle.CIRCLE || currentBatteryStyle == OverlayBatteryStyle.CIRCLE_TEXT
                 val showText = currentBatteryStyle == OverlayBatteryStyle.TEXT || currentBatteryStyle == OverlayBatteryStyle.CIRCLE_TEXT
 
-                BoxWithConstraints(
-                    modifier = Modifier
-                        .heightIn(max = 64.dp)
-                        .fillMaxHeight(0.8f)
-                        .aspectRatio(1f),
-                    contentAlignment = Alignment.Center
-                ) {
-                    val isDarkTheme = backgroundColor.luminance() < 0.5f
-                    val batteryColor =
-                        if (batteryLevel > 25) if (isDarkTheme) Color(0xFF2ED158) else Color(0xFF35C759)
-                        else if (isDarkTheme) Color(0xFFFC4244) else Color(0xFFfe373C)
-
-                    this@Row.AnimatedVisibility(
-                        visible = showRing,
-                        enter = fadeIn(animationSpec = tween(180, delayMillis = 80)),
-                        exit = fadeOut(animationSpec = tween(100)),
+                if (type == IslandType.MOVED_TO_OTHER_DEVICE && !reversed && islandState == IslandState.EXPANDED) {
+                    Box(
+                        modifier = Modifier
+                            .heightIn(max = 52.dp)
+                            .fillMaxHeight(0.72f)
+                            .aspectRatio(1f)
+                            .clip(CircleShape)
+                            .background(Color(0xFF0A84FF))
+                            .clickable { onReverseAction() },
+                        contentAlignment = Alignment.Center
                     ) {
-                        val strokeWidthPx = with(LocalDensity.current) { (maxHeight / 10f).toPx() }
-
-                        val progress = batteryLevel / 100f
-
-                        Canvas(
-                            modifier = Modifier.fillMaxSize()
-                        ) {
-                            val startAngle = -90f
-                            val stroke = Stroke(width = strokeWidthPx, cap = StrokeCap.Round)
-
-                            drawArc(
-                                color = batteryColor.copy(0.2f),
-                                startAngle = 0f,
-                                sweepAngle = 360f,
-                                useCenter = false,
-                                style = stroke
-                            )
-
-                            drawArc(
-                                color = batteryColor,
-                                startAngle = startAngle,
-                                sweepAngle = 360f * progress,
-                                useCenter = false,
-                                style = stroke
-                            )
-                        }
-                    }
-                    this@Row.AnimatedVisibility(
-                        visible = showText,
-                        enter = fadeIn(animationSpec = tween(180, delayMillis = 80)),
-                        exit = fadeOut(animationSpec = tween(100)),
-                    ) {
-                        val fontSize = with(LocalDensity.current) {
-                            (maxHeight / 2.5f).toSp()
-                        }
-                        Text(
-                            text = batteryLevel.toString(),
-                            style = MaterialTheme.typography.bodyLarge.copy(
-                                fontSize = fontSize,
-                                fontWeight = FontWeight.SemiBold
-                            ),
-                            color = batteryColor,
-                            maxLines = 1,
-                            softWrap = false,
-                            textAlign = TextAlign.Center,
+                        Icon(
+                            imageVector = Icons.Filled.Refresh,
+                            contentDescription = "Move Back",
+                            tint = Color.White,
+                            modifier = Modifier.fillMaxSize(0.58f)
                         )
+                    }
+                } else {
+                    BoxWithConstraints(
+                        modifier = Modifier
+                            .heightIn(max = 64.dp)
+                            .fillMaxHeight(0.8f)
+                            .aspectRatio(1f),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        val isDarkTheme = backgroundColor.luminance() < 0.5f
+                        val batteryColor =
+                            if (batteryLevel > 25) if (isDarkTheme) Color(0xFF2ED158) else Color(0xFF35C759)
+                            else if (isDarkTheme) Color(0xFFFC4244) else Color(0xFFfe373C)
+
+                        this@Row.AnimatedVisibility(
+                            visible = showRing,
+                            enter = fadeIn(animationSpec = tween(180, delayMillis = 80)),
+                            exit = fadeOut(animationSpec = tween(100)),
+                        ) {
+                            val strokeWidthPx = with(LocalDensity.current) { (maxHeight / 10f).toPx() }
+
+                            val progress = batteryLevel / 100f
+
+                            Canvas(
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                val startAngle = -90f
+                                val stroke = Stroke(width = strokeWidthPx, cap = StrokeCap.Round)
+
+                                drawArc(
+                                    color = batteryColor.copy(0.2f),
+                                    startAngle = 0f,
+                                    sweepAngle = 360f,
+                                    useCenter = false,
+                                    style = stroke
+                                )
+
+                                drawArc(
+                                    color = batteryColor,
+                                    startAngle = startAngle,
+                                    sweepAngle = 360f * progress,
+                                    useCenter = false,
+                                    style = stroke
+                                )
+                            }
+                        }
+                        this@Row.AnimatedVisibility(
+                            visible = showText,
+                            enter = fadeIn(animationSpec = tween(180, delayMillis = 80)),
+                            exit = fadeOut(animationSpec = tween(100)),
+                        ) {
+                            val fontSize = with(LocalDensity.current) {
+                                (maxHeight / 2.5f).toSp()
+                            }
+                            Text(
+                                text = batteryLevel.toString(),
+                                style = MaterialTheme.typography.bodyLarge.copy(
+                                    fontSize = fontSize,
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                color = batteryColor,
+                                maxLines = 1,
+                                softWrap = false,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
                     }
                 }
             }

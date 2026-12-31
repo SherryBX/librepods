@@ -26,6 +26,7 @@ import android.util.Log
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
+import androidx.annotation.DrawableRes
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -50,6 +51,7 @@ import me.kavishdevar.librepods.presentation.design.LibrePodsTheme
 import me.kavishdevar.librepods.data.app.NightTheme
 import me.kavishdevar.librepods.services.LibrePodsAccessibilityService
 import kotlin.math.roundToInt
+import me.kavishdevar.librepods.core.R as coreR
 
 enum class IslandType {
     CONNECTED,
@@ -73,16 +75,18 @@ class IslandWindow(
     private var composeView: ComposeView? = null
     private var lifecycleOwner: IslandLifecycleOwner? = null
 
-    private var autoCloseHandler: Handler? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var autoCloseRunnable: Runnable? = null
 
     private var currentAppSettings by mutableStateOf(appSettings)
 
-    private var name by mutableStateOf("[Test] AirPods Pro")
+    private var name by mutableStateOf("AirPods Max 2")
     private var type by mutableStateOf(IslandType.CONNECTED)
     private var batteryLevel by mutableIntStateOf(70)
     private var reversed by mutableStateOf(false)
     private var otherDeviceName by mutableStateOf(null as String?)
+    private var iconName by mutableStateOf("AirPodsMax")
+    private var primaryImageRes by mutableIntStateOf(coreR.drawable.img_airpods_max_2_purple)
 
     private var showOffListeningMode by mutableStateOf(false)
     private var noiseControlModeValue by mutableIntStateOf(4)
@@ -92,6 +96,7 @@ class IslandWindow(
     private var onAdaptiveStrengthChanged: (Int) -> Unit = { adaptiveStrength = it }
 
     private var openApp: () -> Unit = {}
+    private var onReverseAction: () -> Unit = {}
 
     var usingAccessibilityService by mutableStateOf(false)
         private set
@@ -108,25 +113,31 @@ class IslandWindow(
 
     fun updateContext(context: Context) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
-            Handler(Looper.getMainLooper()).post { updateContext(context) }
+            mainHandler.post { updateContext(context) }
             return
         }
+
+        val oldWindowManager = this.windowManager
+        val oldView = this.composeView
+        val oldLifecycle = this.lifecycleOwner
+
+        if (oldView?.parent != null) {
+            try {
+                oldWindowManager.removeView(oldView)
+            } catch (e: Exception) {
+                Log.w("IslandWindow", "Error removing old overlay view: $e")
+            }
+        }
+        oldLifecycle?.stop()
+        composeView = null
+        lifecycleOwner = null
 
         this.context = context
         this.usingAccessibilityService = context is LibrePodsAccessibilityService
         this.windowManager = context.getSystemService(WindowManager::class.java)
 
-        updateWindowParams(islandState)
-
-        composeView?.let { view ->
-            if (view.parent != null) {
-                windowManager.removeView(view)
-            }
-        }
-
-        setupComposeView()
-
-        if (composeView?.parent == null) {
+        if (islandState != IslandState.CLOSE) {
+            setupComposeView()
             val params = createLayoutParams(islandState)
             try {
                 lifecycleOwner?.start()
@@ -140,7 +151,7 @@ class IslandWindow(
 
     fun updateSettings(appSettings: AppSettingsEntity) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
-            Handler(Looper.getMainLooper()).post { updateSettings(appSettings) }
+            mainHandler.post { updateSettings(appSettings) }
             return
         }
 
@@ -162,7 +173,7 @@ class IslandWindow(
 
     fun changeState(state: IslandState) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
-            Handler(Looper.getMainLooper()).post { changeState(state) }
+            mainHandler.post { changeState(state) }
             return
         }
 
@@ -176,6 +187,8 @@ class IslandWindow(
         type: IslandType = IslandType.CONNECTED,
         reversed: Boolean = this.reversed,
         otherDeviceName: String? = this.otherDeviceName,
+        iconName: String = this.iconName,
+        @DrawableRes primaryImageRes: Int = this.primaryImageRes,
         onReverseAction: () -> Unit = {},
 
         openApp: () -> Unit = this.openApp,
@@ -190,10 +203,11 @@ class IslandWindow(
         keepOpen: Boolean = false
     ) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
-            Handler(Looper.getMainLooper()).post {
-                show(name, batteryLevel, type, reversed, otherDeviceName, onReverseAction,
-                    openApp, showOffListeningMode, noiseControlModeValue, onNoiseControlModeChanged,
-                    adaptiveStrength, onAdaptiveStrengthChanged, forcedState, keepOpen)
+            mainHandler.post {
+                show(name, batteryLevel, type, reversed, otherDeviceName, iconName, primaryImageRes,
+                    onReverseAction, openApp, showOffListeningMode, noiseControlModeValue,
+                    onNoiseControlModeChanged, adaptiveStrength, onAdaptiveStrengthChanged,
+                    forcedState, keepOpen)
             }
             return
         }
@@ -206,8 +220,11 @@ class IslandWindow(
         this.type = type
         this.reversed = reversed
         this.otherDeviceName = otherDeviceName
+        this.iconName = iconName
+        this.primaryImageRes = primaryImageRes
 
         this.openApp = openApp
+        this.onReverseAction = onReverseAction
 
         this.showOffListeningMode = showOffListeningMode
         this.noiseControlModeValue = noiseControlModeValue
@@ -309,11 +326,14 @@ class IslandWindow(
                         batteryLevel = batteryLevel,
                         reversed = reversed,
                         otherDeviceName = otherDeviceName,
+                        iconName = iconName,
+                        primaryImageRes = primaryImageRes,
 
                         islandSettings = currentAppSettings.islandSettings,
                         islandState = islandState,
 
                         openApp = { openApp() },
+                        onReverseAction = { onReverseAction() },
                         changeState = { state, updateBefore ->
                             if (updateBefore) updateWindowParams(state)
                             Log.d("Island", "Changing state: $islandState -> $state")
@@ -335,26 +355,25 @@ class IslandWindow(
     }
 
     private fun resetTimer() {
-        autoCloseRunnable?.let { autoCloseHandler?.removeCallbacks(it) }
-        autoCloseHandler = Handler(Looper.getMainLooper())
-        autoCloseRunnable = Runnable {
+        autoCloseRunnable?.let { mainHandler.removeCallbacks(it) }
+        val runnable = autoCloseRunnable ?: Runnable {
             if (appSettings.islandSettings.keepCompactVisible) {
                 islandState = IslandState.COMPACT
                 updateWindowParams(islandState)
             } else {
                 close()
             }
-        }
-        autoCloseHandler?.postDelayed(autoCloseRunnable!!, 4500)
+        }.also { autoCloseRunnable = it }
+        mainHandler.postDelayed(runnable, 4500)
     }
 
     fun close() {
         if (Looper.myLooper() != Looper.getMainLooper()) {
-            Handler(Looper.getMainLooper()).post { close() }
+            mainHandler.post { close() }
             return
         }
 
-        autoCloseRunnable?.let { autoCloseHandler?.removeCallbacks(it) }
+        autoCloseRunnable?.let { mainHandler.removeCallbacks(it) }
         islandState = IslandState.CLOSE
         updateWindowParams(islandState)
     }

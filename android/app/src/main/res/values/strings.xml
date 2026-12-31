@@ -463,4 +463,18 @@
     <string name="show_close_button">Show close button</string>
     <string name="angular_velocity">Angular velocity</string>
     <string name="test_head_gestures">Test Head Gestures</string>
+    <string name="digital_crown">Digital Crown</string>
+    <string name="digital_crown_description">Choose the direction you rotate the Digital Crown to increase volume.</string>
+    <string name="crown_back_to_front">Back to Front</string>
+    <string name="crown_front_to_back">Front to Back</string>
+    <string name="noise_control_button_cycle">Noise Control Button Cycles Between</string>
+    <string name="noise_control_button_cycle_description">Choose which listening modes the Noise Control button cycles between.</string>
+    <string name="headset_finish">Headphones Finish</string>
+    <string name="headset_finish_description">Choose the artwork color shown in the app, Dynamic Island, and popups.</string>
+    <string name="finish_auto">Auto (Purple default)</string>
+    <string name="finish_purple">Purple</string>
+    <string name="finish_midnight">Midnight</string>
+    <string name="finish_starlight">Starlight</string>
+    <string name="finish_blue">Blue</string>
+    <string name="finish_orange">Orange</string>
 </resources>

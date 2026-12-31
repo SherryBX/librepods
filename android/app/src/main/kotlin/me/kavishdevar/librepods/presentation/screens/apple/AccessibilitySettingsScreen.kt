@@ -228,20 +228,22 @@ fun AccessibilitySettingsScreen(
                 }
             }
 
-            StyledToggle(
-                title = stringResource(R.string.listening_mode),
-                label = stringResource(R.string.noise_cancellation_single_airpod),
-                description = stringResource(R.string.noise_cancellation_single_airpod_description),
-                checked = state.controlStates[ControlCommandIdentifier.ONE_BUD_ANC_MODE]?.getOrNull(
-                    0
-                ) == 0x01.toByte(),
-                onCheckedChange = {
-                    viewModel.setControlCommand(
-                        ControlCommandIdentifier.ONE_BUD_ANC_MODE, it
-                    )
-                },
-                enabled = uiState.isPremium
-            )
+            if (!AirPodsSpecs.getSpec(metadata.model).isOverEar) {
+                StyledToggle(
+                    title = stringResource(R.string.listening_mode),
+                    label = stringResource(R.string.noise_cancellation_single_airpod),
+                    description = stringResource(R.string.noise_cancellation_single_airpod_description),
+                    checked = state.controlStates[ControlCommandIdentifier.ONE_BUD_ANC_MODE]?.getOrNull(
+                        0
+                    ) == 0x01.toByte(),
+                    onCheckedChange = {
+                        viewModel.setControlCommand(
+                            ControlCommandIdentifier.ONE_BUD_ANC_MODE, it
+                        )
+                    },
+                    enabled = uiState.isPremium
+                )
+            }
 
             if (AirPodsSpecs.getSpec(metadata.model).baseCapabilities.contains(BaseCapability.LOUD_SOUND_REDUCTION) && uiState.vendorIdHook) {
                 StyledToggle(

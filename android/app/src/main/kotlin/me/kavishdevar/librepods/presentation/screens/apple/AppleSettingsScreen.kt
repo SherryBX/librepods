@@ -33,7 +33,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -49,6 +51,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
@@ -62,6 +65,7 @@ import me.kavishdevar.librepods.R
 import me.kavishdevar.librepods.core.bluetooth.aacp.types.ControlCommandIdentifier
 import me.kavishdevar.librepods.core.bluetooth.att.ATTHandle
 import me.kavishdevar.librepods.core.data.apple.BuddyState
+import me.kavishdevar.librepods.core.data.apple.DeviceColor
 import me.kavishdevar.librepods.core.devices.AirPodsSpecs
 import me.kavishdevar.librepods.core.devices.AppleSettings
 import me.kavishdevar.librepods.core.devices.BaseCapability
@@ -77,11 +81,13 @@ import me.kavishdevar.librepods.presentation.components.apple.HearingHealthSetti
 import me.kavishdevar.librepods.presentation.components.apple.NoiseControlSettings
 import me.kavishdevar.librepods.presentation.components.apple.PressAndHoldSettings
 import me.kavishdevar.librepods.presentation.components.primitives.StyledButton
+import me.kavishdevar.librepods.presentation.components.primitives.StyledList
 import me.kavishdevar.librepods.presentation.components.primitives.StyledListItem
 import me.kavishdevar.librepods.presentation.components.primitives.StyledListItemOrientation
 import me.kavishdevar.librepods.presentation.components.primitives.StyledScaffold
 import me.kavishdevar.librepods.presentation.components.primitives.StyledSlider
 import me.kavishdevar.librepods.presentation.components.primitives.StyledToggle
+import me.kavishdevar.librepods.presentation.components.primitives.styledListItem
 import me.kavishdevar.librepods.presentation.design.LibrePodsTheme
 import me.kavishdevar.librepods.presentation.design.LocalDesign
 import me.kavishdevar.librepods.presentation.icons.LocalIcons
@@ -120,6 +126,7 @@ fun AppleSettingsRoute(
 
         setControlCommandInt = { id, value -> viewModel.setControlCommand(id, value) },
         setControlCommandBoolean = { id, value -> viewModel.setControlCommand(id, value) },
+        toggleListeningMode = viewModel::toggleListeningMode,
 //            setControlCommandByte = { id, value -> viewModel.setControlCommand(id, value) },
 //            setControlCommandValue = { id, value -> viewModel.setControlCommand(id, value) },
 
@@ -158,6 +165,7 @@ fun AppleSettingsScreen(
 
     setControlCommandInt: (ControlCommandIdentifier, Int) -> Unit,
     setControlCommandBoolean: (ControlCommandIdentifier, Boolean) -> Unit,
+    toggleListeningMode: (Int) -> Unit = {},
 //        setControlCommandByte: (ControlCommandIdentifier, Byte) -> Unit,
 //        setControlCommandValue: (ControlCommandIdentifier, ByteArray) -> Unit,
 
@@ -231,7 +239,8 @@ fun AppleSettingsScreen(
                         "\nbattery: ${state.battery.format()}" +
                         "\nconnectedDevices: ${state.connectedDevices.joinToString(separator = ",") { it.macAddress.value }}" +
                         "\naudioSource: ${state.audioSource.mac} (${state.audioSource.type})" +
-                        "\nprimary: ${state.primaryComponent}",
+                        "\nprimary: ${state.primaryComponent}" +
+                        "\ncolor: ${metadata.color} (override=${settings.colorOverride}, ble=${state.bleColorCode?.let { "0x%02X".format(it) } ?: "--"})",
                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 8.sp),
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier
@@ -248,9 +257,10 @@ fun AppleSettingsScreen(
 
             item(key = "spacer_battery") { Spacer(modifier = Modifier.height(16.dp)) }
             item(key = "battery") {
+                val effectiveColor = settings.colorOverride ?: metadata.color
                 BatteryView(
                     batteryList = state.battery,
-                    primaryImageRes = spec.primaryImageRes,
+                    primaryImageRes = AirPodsSpecs.getPrimaryImageRes(metadata.model, effectiveColor),
                     caseImageRes = spec.caseImageRes
                 )
             }
@@ -355,7 +365,9 @@ fun AppleSettingsScreen(
                 }
             }
 
-            if (metadata.version3.isNotBlank() && metadata.version3.first().digitToInt() >= 8) {
+            val firmwareMajor = metadata.firmwareMajorVersion()
+
+            if (firmwareMajor != null && firmwareMajor >= 8) {
                 item(key = "spacer_recording") {
                     Spacer(modifier = Modifier.height(16.dp))
                 }
@@ -395,6 +407,133 @@ fun AppleSettingsScreen(
                         navigateToLeftLongPress = navigateToLeftLongPress,
                         navigateToRightLongPress = navigateToRightLongPress
                     )
+                }
+            }
+
+            if (baseCapabilities.contains(BaseCapability.NOISE_CONTROL_BUTTON)) {
+                item(key = "spacer_noise_control_button") {
+                    Spacer(modifier = Modifier.height(16.dp))
+                }
+                item(key = "noise_control_button_cycle") {
+                    val currentByte = state.controlStates[ControlCommandIdentifier.LISTENING_MODE_CONFIGS]
+                        ?.getOrNull(0)?.toInt() ?: 0
+                    val allowOff = state.controlStates[ControlCommandIdentifier.ALLOW_OFF_OPTION]
+                        ?.getOrNull(0) == 1.toByte()
+
+                    StyledList(
+                        title = stringResource(R.string.noise_control_button_cycle),
+                        description = stringResource(R.string.noise_control_button_cycle_description)
+                    ) {
+                        if (allowOff) {
+                            styledListItem(
+                                contentText = stringResource(R.string.off),
+                                supportingText = stringResource(R.string.listening_mode_off_description),
+                                selected = (currentByte and 0x01) != 0,
+                                onClick = { toggleListeningMode(0x01) },
+                                orientation = StyledListItemOrientation.Vertical,
+                                leadingContent = {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_noise_cancellation),
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier
+                                            .height(36.dp)
+                                            .wrapContentWidth()
+                                    )
+                                }
+                            )
+                        }
+                        styledListItem(
+                            contentText = stringResource(R.string.transparency),
+                            supportingText = stringResource(R.string.listening_mode_transparency_description),
+                            selected = (currentByte and 0x04) != 0,
+                            onClick = { toggleListeningMode(0x04) },
+                            orientation = StyledListItemOrientation.Vertical,
+                            leadingContent = {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_transparency),
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier
+                                        .height(36.dp)
+                                        .wrapContentWidth()
+                                )
+                            }
+                        )
+                        if (baseCapabilities.contains(BaseCapability.ADAPTIVE_AUDIO)) {
+                            styledListItem(
+                                contentText = stringResource(R.string.adaptive),
+                                supportingText = stringResource(R.string.listening_mode_adaptive_description),
+                                selected = (currentByte and 0x08) != 0,
+                                onClick = { toggleListeningMode(0x08) },
+                                orientation = StyledListItemOrientation.Vertical,
+                                leadingContent = {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_adaptive),
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier
+                                            .height(36.dp)
+                                            .wrapContentWidth()
+                                    )
+                                }
+                            )
+                        }
+                        styledListItem(
+                            contentText = stringResource(R.string.noise_cancellation),
+                            supportingText = stringResource(R.string.listening_mode_noise_cancellation_description),
+                            selected = (currentByte and 0x02) != 0,
+                            onClick = { toggleListeningMode(0x02) },
+                            orientation = StyledListItemOrientation.Vertical,
+                            leadingContent = {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_noise_cancellation),
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier
+                                        .height(36.dp)
+                                        .wrapContentWidth()
+                                )
+                            }
+                        )
+                    }
+                }
+            }
+
+            if (baseCapabilities.contains(BaseCapability.DIGITAL_CROWN)) {
+                item(key = "spacer_digital_crown") {
+                    Spacer(modifier = Modifier.height(16.dp))
+                }
+                item(key = "digital_crown") {
+                    // AACP 0x1C: 0x01 = Front-to-Back, 0x02 = Back-to-Front
+                    val crownDirection = state.controlStates[ControlCommandIdentifier.CROWN_ROTATION_DIRECTION]
+                        ?.getOrNull(0)?.toInt() ?: 0x02
+
+                    StyledList(
+                        title = stringResource(R.string.digital_crown),
+                        description = stringResource(R.string.digital_crown_description)
+                    ) {
+                        styledListItem(
+                            contentText = stringResource(R.string.crown_back_to_front),
+                            selected = crownDirection == 0x02,
+                            onClick = {
+                                setControlCommandInt(
+                                    ControlCommandIdentifier.CROWN_ROTATION_DIRECTION,
+                                    0x02
+                                )
+                            }
+                        )
+                        styledListItem(
+                            contentText = stringResource(R.string.crown_front_to_back),
+                            selected = crownDirection == 0x01,
+                            onClick = {
+                                setControlCommandInt(
+                                    ControlCommandIdentifier.CROWN_ROTATION_DIRECTION,
+                                    0x01
+                                )
+                            }
+                        )
+                    }
                 }
             }
 
@@ -461,7 +600,7 @@ fun AppleSettingsScreen(
                     adaptiveVolumeCapability = adaptiveVolumeCapability,
                     conversationAwarenessCapability = conversationAwarenessCapability,
                     loudSoundReductionCapability = loudSoundReductionCapability,
-                    customEqCapability = metadata.version3.isNotBlank() && metadata.version3.first().digitToInt() >= 9,
+                    customEqCapability = firmwareMajor != null && firmwareMajor >= 9,
                     adaptiveVolumeChecked = adaptiveVolumeChecked,
                     onAdaptiveVolumeCheckedChange = { checked ->
                         setControlCommandBoolean(
@@ -502,23 +641,25 @@ fun AppleSettingsScreen(
                 )
             }
 
-            item(key = "spacer_microphone") { Spacer(modifier = Modifier.height(16.dp)) }
-            item(key = "microphoneState") {
-                val id = ControlCommandIdentifier.MIC_MODE
+            if (!spec.isOverEar) {
+                item(key = "spacer_microphone") { Spacer(modifier = Modifier.height(16.dp)) }
+                item(key = "microphoneState") {
+                    val id = ControlCommandIdentifier.MIC_MODE
 
-                val selectedModeText =
-                    when (state.controlStates[id]?.getOrNull(0) ?: 0x00.toByte()) {
-                        0x00.toByte() -> stringResource(R.string.microphone_automatic)
-                        0x01.toByte() -> stringResource(R.string.microphone_always_right)
-                        0x02.toByte() -> stringResource(R.string.microphone_always_left)
-                        else -> stringResource(R.string.microphone_automatic)
-                    }
+                    val selectedModeText =
+                        when (state.controlStates[id]?.getOrNull(0) ?: 0x00.toByte()) {
+                            0x00.toByte() -> stringResource(R.string.microphone_automatic)
+                            0x01.toByte() -> stringResource(R.string.microphone_always_right)
+                            0x02.toByte() -> stringResource(R.string.microphone_always_left)
+                            else -> stringResource(R.string.microphone_automatic)
+                        }
 
-                StyledListItem(
-                    contentText = stringResource(R.string.microphone_mode),
-                    supportingText = selectedModeText,
-                    onClick = navigateToMicrophoneSettings
-                )
+                    StyledListItem(
+                        contentText = stringResource(R.string.microphone_mode),
+                        supportingText = selectedModeText,
+                        onClick = navigateToMicrophoneSettings
+                    )
+                }
             }
 
             if (baseCapabilities.contains(BaseCapability.SLEEP_DETECTION)) {
@@ -562,7 +703,7 @@ fun AppleSettingsScreen(
                 )
             }
 
-            if (baseCapabilities.contains(BaseCapability.LOUD_SOUND_REDUCTION) && (metadata.version3.isNotBlank() && metadata.version3.first().digitToInt() >= 8)) {
+            if (baseCapabilities.contains(BaseCapability.LOUD_SOUND_REDUCTION) && (firmwareMajor == null || firmwareMajor >= 8)) {
                 item(key = "spacer_off_listening") { Spacer(modifier = Modifier.height(16.dp)) }
                 item(key = "off_listening") {
                     val id = ControlCommandIdentifier.ALLOW_OFF_OPTION
@@ -583,13 +724,41 @@ fun AppleSettingsScreen(
                 )
             }
 
+            if (spec.isOverEar) {
+                item(key = "spacer_finish") { Spacer(modifier = Modifier.height(16.dp)) }
+                item(key = "finish_color") {
+                    val finishOptions = listOf(
+                        null to stringResource(R.string.finish_auto),
+                        DeviceColor.Purple to stringResource(R.string.finish_purple),
+                        DeviceColor.Midnight to stringResource(R.string.finish_midnight),
+                        DeviceColor.Starlight to stringResource(R.string.finish_starlight),
+                        DeviceColor.Blue to stringResource(R.string.finish_blue),
+                        DeviceColor.Orange to stringResource(R.string.finish_orange),
+                    )
+                    StyledList(
+                        title = stringResource(R.string.headset_finish),
+                        description = stringResource(R.string.headset_finish_description)
+                    ) {
+                        finishOptions.forEach { (colorOption, label) ->
+                            styledListItem(
+                                contentText = label,
+                                selected = settings.colorOverride == colorOption,
+                                onClick = {
+                                    updateSettings { it.copy(colorOverride = colorOption) }
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+
             item(key = "spacer_about") { Spacer(modifier = Modifier.height(32.dp)) }
             item(key = "about") {
                 AboutCard(
                     modelName = metadata.modelName,
                     actualModel = metadata.modelNumber,
                     serialNumbers = listOf(metadata.serialNumber, metadata.leftSerialNumber, metadata.rightSerialNumber),
-                    version = metadata.version3,
+                    version = metadata.displayFirmwareVersion().ifBlank { null },
                     navigateToVersion = navigateToVersion
                 )
             }

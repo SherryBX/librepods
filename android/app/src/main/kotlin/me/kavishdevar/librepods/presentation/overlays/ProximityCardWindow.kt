@@ -26,6 +26,7 @@ import androidx.savedstate.SavedStateRegistry
 import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
+import me.kavishdevar.librepods.core.data.apple.DeviceColor
 import me.kavishdevar.librepods.core.devices.AirPodsModel
 import me.kavishdevar.librepods.core.devices.AirPodsSpec
 import me.kavishdevar.librepods.core.devices.AirPodsSpecs
@@ -52,14 +53,15 @@ class ProximityCardWindow(
     private var composeView: ComposeView? = null
     private var lifecycleOwner: ProxCardLifecycleOwner? = null
 
-    private var autoCloseHandler: Handler? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var autoCloseRunnable: Runnable? = null
 
     private var currentAppSettings by mutableStateOf(appSettings)
 
-    private var name by mutableStateOf("AirPods Pro2")
+    private var name by mutableStateOf("AirPods Max 2")
     private var batteries by mutableStateOf(emptySet<Battery>())
-    private var spec by mutableStateOf(AirPodsSpecs.getSpec(AirPodsModel.AIRPODS_PRO_3))
+    private var spec by mutableStateOf(AirPodsSpecs.getSpec(AirPodsModel.AIRPODS_MAX_2))
+    private var color by mutableStateOf(DeviceColor.Purple)
     private var onConnect: () -> Unit = {}
     private var airPodsConnected by mutableStateOf(false)
 
@@ -78,41 +80,45 @@ class ProximityCardWindow(
 
     fun updateContext(context: Context) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
-            Handler(Looper.getMainLooper()).post { updateContext(context) }
+            mainHandler.post { updateContext(context) }
             return
         }
+
+        val oldWindowManager = this.windowManager
+        val oldView = this.composeView
+        val oldLifecycle = this.lifecycleOwner
+
+        if (oldView?.parent != null) {
+            try {
+                oldWindowManager.removeView(oldView)
+            } catch (e: Exception) {
+                Log.w("ProximityCardWindow", "Error removing old overlay view: $e")
+            }
+        }
+        oldLifecycle?.stop()
+        composeView = null
+        lifecycleOwner = null
 
         this.context = context
         this.usingAccessibilityService = context is LibrePodsAccessibilityService
         this.windowManager = context.getSystemService(WindowManager::class.java)
 
-        updateWindowParams()
-
-        composeView?.let { view ->
-            if (view.parent != null) {
-                windowManager.removeView(view)
-            }
-        }
-
-        setupComposeView()
-
         if (cardState == ProximityCardState.VISIBLE) {
-            if (composeView?.parent == null) {
-                val params = createLayoutParams()
-                try {
-                    lifecycleOwner?.start()
-                    windowManager.addView(composeView, params)
-                    composeView?.visibility = View.VISIBLE
-                } catch (e: Exception) {
-                    Log.e("ProximityCardWindow", "Error adding overlay view: $e")
-                }
+            setupComposeView()
+            val params = createLayoutParams()
+            try {
+                lifecycleOwner?.start()
+                windowManager.addView(composeView, params)
+                composeView?.visibility = View.VISIBLE
+            } catch (e: Exception) {
+                Log.e("ProximityCardWindow", "Error adding overlay view: $e")
             }
         }
     }
 
     fun updateSettings(appSettings: AppSettingsEntity) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
-            Handler(Looper.getMainLooper()).post { updateSettings(appSettings) }
+            mainHandler.post { updateSettings(appSettings) }
             return
         }
 
@@ -133,13 +139,14 @@ class ProximityCardWindow(
     fun show(
         name: String = this.name,
         batteries: Set<Battery> = this.batteries,
-        spec: AirPodsSpec = AirPodsSpecs.getSpec(AirPodsModel.AIRPODS_PRO_3),
+        spec: AirPodsSpec = AirPodsSpecs.getSpec(AirPodsModel.AIRPODS_MAX_2),
+        color: DeviceColor = this.color,
         onConnect: () -> Unit = this.onConnect,
         airPodsConnected: Boolean = this.airPodsConnected
     ) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
-            Handler(Looper.getMainLooper()).post {
-                show(name, batteries, spec, onConnect, airPodsConnected)
+            mainHandler.post {
+                show(name, batteries, spec, color, onConnect, airPodsConnected)
             }
             return
         }
@@ -147,6 +154,7 @@ class ProximityCardWindow(
         this.name = name
         this.batteries = batteries
         this.spec = spec
+        this.color = color
         this.onConnect = onConnect
         this.cardState = ProximityCardState.VISIBLE
         this.airPodsConnected = airPodsConnected
@@ -246,9 +254,13 @@ class ProximityCardWindow(
                     ProximityCardContent(
                         name = name,
                         batteries = batteries,
-                        settings = appSettings.proximityCardSettings,
+                        settings = if (spec.isOverEar) {
+                            appSettings.proximityCardSettings.copy(useVideo = false)
+                        } else {
+                            appSettings.proximityCardSettings
+                        },
 
-                        primaryImageRes = spec.primaryImageRes,
+                        primaryImageRes = AirPodsSpecs.getPrimaryImageRes(spec, color),
                         caseImageRes = spec.caseImageRes,
                         videoResId = spec.videoResId,
 
@@ -266,14 +278,12 @@ class ProximityCardWindow(
 
     fun close() {
         if (Looper.myLooper() != Looper.getMainLooper()) {
-            Handler(Looper.getMainLooper()).post { close() }
+            mainHandler.post { close() }
             return
         }
 
-        autoCloseRunnable?.let { autoCloseHandler?.removeCallbacks(it) }
+        autoCloseRunnable?.let { mainHandler.removeCallbacks(it) }
         cardState = ProximityCardState.CLOSED
-
-
     }
 
     private fun cleanupAndRemoveView() {

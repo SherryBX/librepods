@@ -73,7 +73,7 @@ fun BatteryView(
         verticalAlignment = Alignment.CenterVertically
     ) {
         val headsetBattery = batteryList.find { it.component == BatteryComponent.HEADSET }
-        if (headsetBattery != null) {
+        if (headsetBattery != null || caseImageRes == null) {
             Column(
                 modifier = Modifier
                     .weight(1f)
@@ -87,11 +87,13 @@ fun BatteryView(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                BatteryIndicator(
-                    battery = headsetBattery,
-                    surfaceColor = surfaceColor,
-                    showIcon = false
-                )
+                if (headsetBattery != null) {
+                    BatteryIndicator(
+                        battery = headsetBattery,
+                        surfaceColor = surfaceColor,
+                        showIcon = false
+                    )
+                }
             }
         } else {
             val left = batteryList.find { it.component == BatteryComponent.LEFT }

@@ -47,13 +47,14 @@ fun AboutCard(
 ) {
     val design = LocalDesign.current
 
-    val serialNumbers = listOf(
-        richText(serialNumbers[0]),
-        richText("\\icon{LeftCircleFill} " + serialNumbers[1]),
-        richText("\\icon{RightCircleFill} " + serialNumbers[2]),
-    )
+    val serialEntries = buildList {
+        serialNumbers.getOrNull(0)?.takeIf { it.isNotBlank() }?.let { add(richText(it)) }
+        serialNumbers.getOrNull(1)?.takeIf { it.isNotBlank() }?.let { add(richText("\\icon{LeftCircleFill} $it")) }
+        serialNumbers.getOrNull(2)?.takeIf { it.isNotBlank() }?.let { add(richText("\\icon{RightCircleFill} $it")) }
+        if (isEmpty()) add(richText(""))
+    }
 
-    val serialNumber = remember { mutableIntStateOf(0) }
+    val serialNumber = remember(serialEntries.size) { mutableIntStateOf(0) }
 
     StyledList(title = stringResource(R.string.about)) {
         styledListItem(
@@ -69,14 +70,17 @@ fun AboutCard(
         styledListItem(
             contentText = stringResource(R.string.serial_number),
             supportingContent = {
+                val entry = serialEntries[serialNumber.intValue.coerceIn(0, serialEntries.lastIndex)]
                 Text(
-                    text = serialNumbers[serialNumber.intValue].text,
-                    inlineContent = serialNumbers[serialNumber.intValue].inlineContent,
+                    text = entry.text,
+                    inlineContent = entry.inlineContent,
                     style = if (design.system == DesignSystem.Apple) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurface.copy(0.7f),
                 )
             },
-            onClick = { serialNumber.intValue = (serialNumber.intValue + 1) % serialNumbers.size }
+            onClick = if (serialEntries.size > 1) {
+                { serialNumber.intValue = (serialNumber.intValue + 1) % serialEntries.size }
+            } else null
         )
 
         if (version != null) {
