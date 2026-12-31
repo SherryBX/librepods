@@ -20,6 +20,7 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#include <cerrno>
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/stat.h>
@@ -49,26 +50,21 @@ uint8_t fake_l2c_fcr_chk_chan_modes(void *p_ccb) {
 static tBTA_STATUS (*original_BTA_DmSetLocalDiRecord)(tSDP_DI_RECORD *, uint32_t *) = nullptr;
 
 tBTA_STATUS fake_BTA_DmSetLocalDiRecord(tSDP_DI_RECORD *p_device_info, uint32_t *p_handle) {
-
     LOGI("fake_BTA_DmSetLocalDiRecord called");
 
-    if (original_BTA_DmSetLocalDiRecord &&
-        enableSdpHook.load(std::memory_order_relaxed))
-        original_BTA_DmSetLocalDiRecord(p_device_info, p_handle);
+    if (!original_BTA_DmSetLocalDiRecord) {
+        return BTA_FAILURE;
+    }
 
-    LOGI("fake_BTA_DmSetLocalDiRecord: modifying vendor to 0x004C, vendor_id_source to 0x0001");
-
-    if (p_device_info) {
+    if (enableSdpHook.load(std::memory_order_relaxed) && p_device_info) {
+        LOGI("fake_BTA_DmSetLocalDiRecord: modifying vendor to 0x004C, vendor_id_source to 0x0001");
         p_device_info->vendor = 0x004C;
         p_device_info->vendor_id_source = 0x0001;
     }
 
-    LOGI("fake_BTA_DmSetLocalDiRecord: returning status %d",
-         original_BTA_DmSetLocalDiRecord ? original_BTA_DmSetLocalDiRecord(p_device_info, p_handle)
-                                         : BTA_FAILURE);
-    return original_BTA_DmSetLocalDiRecord ? original_BTA_DmSetLocalDiRecord(p_device_info,
-                                                                             p_handle)
-                                           : BTA_FAILURE;
+    tBTA_STATUS status = original_BTA_DmSetLocalDiRecord(p_device_info, p_handle);
+    LOGI("fake_BTA_DmSetLocalDiRecord: returning status %d", status);
+    return status;
 }
 
 
@@ -101,22 +97,60 @@ static bool hookLibrary(const char *libname) {
     }
     LOGI("hookLibrary: opened file, size: %lld", (long long) st.st_size);
 
-    std::vector<uint8_t> file(st.st_size);
-    read(fd, file.data(), st.st_size);
+    if (st.st_size < static_cast<off_t>(sizeof(Elf64_Ehdr))) {
+        LOGE("hookLibrary: file too small for ELF64 header");
+        close(fd);
+        return false;
+    }
+
+    std::vector<uint8_t> file(static_cast<size_t>(st.st_size));
+    size_t totalRead = 0;
+    while (totalRead < file.size()) {
+        ssize_t n = read(fd, file.data() + totalRead, file.size() - totalRead);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            LOGE("hookLibrary: read failed: %d", errno);
+            close(fd);
+            return false;
+        }
+        if (n == 0) break;
+        totalRead += static_cast<size_t>(n);
+    }
     close(fd);
+    if (totalRead != file.size()) {
+        LOGE("hookLibrary: short read %zu/%zu", totalRead, file.size());
+        return false;
+    }
 
     auto *eh = reinterpret_cast<Elf64_Ehdr *>(file.data());
+    if (eh->e_shentsize < sizeof(Elf64_Shdr) ||
+        eh->e_shoff > file.size() ||
+        static_cast<size_t>(eh->e_shnum) > (file.size() - eh->e_shoff) / eh->e_shentsize ||
+        eh->e_shstrndx >= eh->e_shnum) {
+        LOGE("hookLibrary: invalid ELF64 section header table");
+        return false;
+    }
     auto *shdr = reinterpret_cast<Elf64_Shdr *>(
             file.data() + eh->e_shoff);
+    const auto &strShdr = shdr[eh->e_shstrndx];
+    if (strShdr.sh_offset > file.size() || strShdr.sh_size > file.size() - strShdr.sh_offset) {
+        LOGE("hookLibrary: invalid shstrtab bounds");
+        return false;
+    }
 
     const char *shstr = reinterpret_cast<const char *>(
-            file.data() + shdr[eh->e_shstrndx].sh_offset);
+            file.data() + strShdr.sh_offset);
 
     uint64_t chk_offset = 0;
     uint64_t sdp_offset = 0;
 
     for (int i = 0; i < eh->e_shnum; ++i) {
+        if (shdr[i].sh_name >= strShdr.sh_size) continue;
         if (!strcmp(shstr + shdr[i].sh_name, ".gnu_debugdata")) {
+            if (shdr[i].sh_offset > file.size() || shdr[i].sh_size > file.size() - shdr[i].sh_offset) {
+                LOGE("hookLibrary: .gnu_debugdata out of bounds");
+                break;
+            }
             LOGI("hookLibrary: found .gnu_debugdata section");
 
             std::vector<uint8_t> compressed(file.begin() + shdr[i].sh_offset,

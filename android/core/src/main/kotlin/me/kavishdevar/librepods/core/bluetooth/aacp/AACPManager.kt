@@ -21,10 +21,12 @@ package me.kavishdevar.librepods.core.bluetooth.aacp
 import android.bluetooth.BluetoothSocket
 import android.os.ParcelUuid
 import android.util.Log
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import me.kavishdevar.librepods.core.bluetooth.aacp.packet.AACPPacket
 import me.kavishdevar.librepods.core.bluetooth.aacp.packet.AACPPacketType
 import me.kavishdevar.librepods.core.bluetooth.aacp.packet.AudioSourcePacket
@@ -55,109 +57,172 @@ import me.kavishdevar.librepods.core.bluetooth.aacp.types.SensorDataWxBuddyPaylo
 import me.kavishdevar.librepods.core.data.apple.BuddyState
 import me.kavishdevar.librepods.core.data.audio.MicrophoneFrame
 import me.kavishdevar.librepods.core.data.heartrate.HeartRateSample
+import me.kavishdevar.librepods.core.devices.AirPodsModel
+import me.kavishdevar.librepods.core.devices.AirPodsSpecs
 import me.kavishdevar.librepods.core.devices.AppleDevice
+import me.kavishdevar.librepods.core.devices.BatteryComponent
 import me.kavishdevar.librepods.core.devices.BatterySource
 import me.kavishdevar.librepods.core.devices.BatteryStatus
 import me.kavishdevar.librepods.core.devices.DeviceComponent
 import me.kavishdevar.librepods.core.utils.HeadTracking
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Clock
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
+private const val MAX_RETAINED_AACP_PACKETS = 120
+
+private fun appendBoundedPacket(existing: List<AACPPacket>, packet: AACPPacket): List<AACPPacket> {
+    if (existing.size < MAX_RETAINED_AACP_PACKETS) {
+        return existing + packet
+    }
+    return ArrayList<AACPPacket>(MAX_RETAINED_AACP_PACKETS).apply {
+        addAll(existing.subList(existing.size - (MAX_RETAINED_AACP_PACKETS - 1), existing.size))
+        add(packet)
+    }
+}
+
 class AACPManager(private val device: AppleDevice) {
     private val macParts = device.macAddress.value.split(":")
     private val TAG = "AACPManager[${macParts[0]}:${macParts[1]}:${macParts[2]}]"
 
+    @Volatile
     private var socket: BluetoothSocket? = null
+    private val socketAlive = AtomicBoolean(false)
+    @Volatile
+    private var service4AckDeferred = CompletableDeferred<Unit>()
+    @Volatile
+    private var featuresAckDeferred = CompletableDeferred<Unit>()
+    private val receivedInitialData = AtomicBoolean(false)
+
+    val isConnected: Boolean
+        get() = socketAlive.get() && socket?.isConnected == true
 
     private val rtBuddyManager = RTBuddyManager(::sendPacket)
 
-    private suspend fun sendDelayedInitPackets() {
-        socket?.let {
-            while (!it.isConnected) {
-                Log.i(TAG, "waiting for connection...")
-                delay(500.milliseconds)
-            }
-            Log.i(TAG, "initializing connection")
+    internal fun ownsSocket(channel: BluetoothSocket): Boolean = socket === channel
 
-            connectService4()
-            delay(200.milliseconds)
-            sendSourceFeatureCapabilities()
-            delay(200.milliseconds)
-            sendNotificationRequest()
-            delay(200.milliseconds)
-            sendCountryCode()
-            delay(200.milliseconds)
-            sendRequestMagicKeys((MagicKeyType.IRK.value + MagicKeyType.ENC_KEY.value).toByte())
-        } ?: run {
-            Log.e(TAG, "socket is null after creation")
+    internal fun prepareSocket(): BluetoothSocket? {
+        try {
+            socket?.close()
+        } catch (_: Exception) {}
+        socket = null
+        socketAlive.set(false)
+
+        return try {
+            device.createSocket(ParcelUuid.fromString("74ec2172-0bad-4d01-8f77-997b2be0722a"), 4097)
+                .also { socket = it }
+        } catch (e: Exception) {
+            Log.e(TAG, "failed to create socket", e)
+            null
         }
     }
 
-    fun connect(): Boolean {
-        if (socket != null && socket!!.isConnected) {
-            Log.i(TAG, "Already connected")
-            return true
+    private suspend fun sendEventDrivenInitPackets(activeSocket: BluetoothSocket) {
+        if (!ownsSocket(activeSocket) || !activeSocket.isConnected) return
+        Log.i(TAG, "initializing connection (event-driven)")
+
+        val s4Ack = CompletableDeferred<Unit>().also { service4AckDeferred = it }
+        val featAck = CompletableDeferred<Unit>().also { featuresAckDeferred = it }
+
+        connectService4()
+        val acked = withTimeoutOrNull(2200L) { s4Ack.await() } != null
+        if (!acked) {
+            Log.w(TAG, "Service 4 ACK did not arrive within 2200ms; continuing init handshake")
         }
+        if (!ownsSocket(activeSocket) || !isConnected) return
+
+        sendSourceFeatureCapabilities()
+        withTimeoutOrNull(220L) { featAck.await() }
+        if (!ownsSocket(activeSocket) || !isConnected) return
+
+        sendNotificationRequest()
+        sendCountryCode()
+        sendRequestMagicKeys((MagicKeyType.IRK.value + MagicKeyType.ENC_KEY.value).toByte())
+    }
+
+    fun connect(): Boolean {
+        val prepared = prepareSocket() ?: return false
+        return connect(prepared)
+    }
+
+    internal fun connect(newSocket: BluetoothSocket): Boolean {
         try {
-            socket = device.createSocket(ParcelUuid.fromString("74ec2172-0bad-4d01-8f77-997b2be0722a"),  4097)
+            Log.i(TAG, "connecting...")
+            newSocket.connect()
         } catch (e: Exception) {
-            Log.e(TAG, "failed to create socket", e)
+            Log.e(TAG, "failed to connect", e)
+            try { newSocket.close() } catch (_: Exception) {}
+            if (socket === newSocket) socket = null
             return false
         }
 
-        socket?.let { socket ->
-            try {
-                Log.i(TAG, "connecting...")
-                socket.connect()
-            } catch (e: Exception) {
-                Log.e(TAG, "failed to connect", e)
-                return false
-            }
+        if (!ownsSocket(newSocket) || !newSocket.isConnected) {
+            Log.w(TAG, "socket superseded or disconnected right after connect()")
+            try { newSocket.close() } catch (_: Exception) {}
+            return false
+        }
 
-            if (socket.isConnected) {
-                Log.i(TAG, "connected!")
-            }
+        receivedInitialData.set(false)
+        socketAlive.set(true)
+        Log.i(TAG, "connected!")
 
-            CoroutineScope(Dispatchers.IO).launch {
-                sendDelayedInitPackets()
-                delay(3.seconds) // just android stuff ig
-                sendDelayedInitPackets()
-            }
+        // Start reader BEFORE sending Service 4 connect so 01000400 & 0x2B ACKs wake init immediately.
+        CoroutineScope(Dispatchers.IO).launch {
+            Log.i(TAG, "starting to read data...")
+            val buffer = ByteArray(2048)
 
-            CoroutineScope(Dispatchers.IO).launch {
-                Log.i(TAG, "starting to read data...")
-
-                while (socket.isConnected) {
-                    try {
-                        val buffer = ByteArray(1024)
-                        val bytesRead = socket.inputStream.read(buffer)
-                        var data: ByteArray
-                        if (bytesRead > 0) {
-                            data = buffer.copyOfRange(0, bytesRead)
-                            try {
+            while (ownsSocket(newSocket) && socketAlive.get() && newSocket.isConnected) {
+                try {
+                    val bytesRead = newSocket.inputStream.read(buffer)
+                    if (bytesRead > 0) {
+                        val data = buffer.copyOfRange(0, bytesRead)
+                        try {
+                            if (ownsSocket(newSocket)) {
                                 processPacket(data)
-                            } catch (e: Exception) {
-                                Log.e(TAG, "Error processing received packet: ${e.message}")
-                                e.printStackTrace()
                             }
-
-                        } else if (bytesRead == -1) {
-                            Log.i("AirPodsService", "socket closed (bytesRead = -1)")
+                        } catch (e: Exception) {
+                            Log.e(TAG, "Error processing received packet: ${e.message}")
+                            e.printStackTrace()
                         }
-                    } catch (e: Exception) {
-                        Log.i(TAG, "Error reading data, we have probably disconnected.")
-                        e.printStackTrace()
+                    } else if (bytesRead == -1) {
+                        Log.i(TAG, "AACP socket closed by peer (bytesRead = -1)")
+                        break
                     }
+                } catch (e: Exception) {
+                    Log.i(TAG, "AACP socket read error (${e.message}), closing socket")
+                    break
                 }
             }
-        } ?: run {
-            Log.e(TAG, "socket is null after creation")
+
+            if (ownsSocket(newSocket)) {
+                handleUnexpectedSocketClose(newSocket)
+            }
+        }
+
+        CoroutineScope(Dispatchers.IO).launch {
+            sendEventDrivenInitPackets(newSocket)
+            delay(2500.milliseconds)
+            if (ownsSocket(newSocket) && isConnected && !receivedInitialData.get()) {
+                Log.i(TAG, "No initial AACP data after 2.5s; retrying event-driven handshake")
+                sendEventDrivenInitPackets(newSocket)
+            }
         }
         return true
+    }
+
+    private fun handleUnexpectedSocketClose(closedSocket: BluetoothSocket) {
+        if (!socketAlive.compareAndSet(true, false)) return
+        try {
+            closedSocket.close()
+        } catch (_: Exception) {}
+        if (socket === closedSocket) {
+            socket = null
+        }
+        device.onAacpSocketClosed()
     }
 
     fun sendRawPacket(data: ByteArray): Boolean {
@@ -179,30 +244,39 @@ class AACPManager(private val device: AppleDevice) {
                 return false
             }
 
-            if (socket.isConnected) {
+            if (socketAlive.get() && socket.isConnected) {
                 socket.outputStream?.write(packet.rawPacket)
                 socket.outputStream?.flush()
 
                 device.updateState {
                     it.copy(
-                        aacpPackets = it.aacpPackets + packet
+                        aacpPacketCount = it.aacpPacketCount + 1,
+                        aacpPackets = appendBoundedPacket(it.aacpPackets, packet)
                     )
                 }
 
                 return true
             } else {
                 Log.d(TAG, "Can't send packet: Socket not initialized or connected")
+                handleUnexpectedSocketClose(socket)
                 return false
             }
         } catch (e: Exception) {
             Log.e(TAG, "Error sending packet: ${e.message}")
+            this.socket?.let { handleUnexpectedSocketClose(it) }
             return false
         }
     }
 
     @OptIn(ExperimentalStdlibApi::class)
     fun processPacket(packet: ByteArray) {
-        if (!packet.toHexString().startsWith("04000400")) {
+        val header = packet.toHexString(0, minOf(4, packet.size))
+        if (header == "01000400") {
+            Log.d(TAG, "Received Service 4 connect ACK")
+            service4AckDeferred.complete(Unit)
+            return
+        }
+        if (header != "04000400") {
             Log.w(
                 TAG, "Received packet does not start with expected header: ${
                     packet.joinToString(" ") {
@@ -219,6 +293,9 @@ class AACPManager(private val device: AppleDevice) {
         }
 //        Log.d(TAG, "received packet: ${packet.toHexString()}")
         val opcode = packet[4]
+        if (opcode == 0x2B.toByte()) {
+            featuresAckDeferred.complete(Unit)
+        }
         when (MessageOpcode.fromByte(opcode)) {
             MessageOpcode.BUD_ROLE -> {
                 val packet = BudRolePacket.parse(packet)
@@ -226,7 +303,8 @@ class AACPManager(private val device: AppleDevice) {
                 device.updateState {
                     it.copy(
                         primaryComponent = packet.primary,
-                        aacpPackets = it.aacpPackets + packet
+                        aacpPacketCount = it.aacpPacketCount + 1,
+                        aacpPackets = appendBoundedPacket(it.aacpPackets, packet)
                     )
                 }
             }
@@ -240,7 +318,8 @@ class AACPManager(private val device: AppleDevice) {
                 device.updateState {
                     it.copy(
                         capabilities = parseCapabilitiesResponse(packet.rawPacket),
-                        aacpPackets = it.aacpPackets + packet
+                        aacpPacketCount = it.aacpPacketCount + 1,
+                        aacpPackets = appendBoundedPacket(it.aacpPackets, packet)
                     )
                 }
             }
@@ -249,6 +328,8 @@ class AACPManager(private val device: AppleDevice) {
                 val batteryPacket = BatteryInfoPacket.parse(packet)
                 val cacheDisconnectedComponentBattery =
                     device.settings.value.cacheDisconnectedComponentBattery
+                val hasHeadsetBattery =
+                    batteryPacket.batteries.any { it.component == BatteryComponent.HEADSET }
 
                 device.updateState { state ->
                     val previous = state.battery.associateBy { it.component }
@@ -268,21 +349,30 @@ class AACPManager(private val device: AppleDevice) {
                         }
                     }
 
-                    val merged = if (cacheDisconnectedComponentBattery) {
-                        (state.battery.filterNot { it.component in updates } + updates.values).toSet()
+                    val merged = if (hasHeadsetBattery) {
+                        updates.values.filter { it.component == BatteryComponent.HEADSET }.toSet()
+                    } else if (cacheDisconnectedComponentBattery) {
+                        (state.battery.filterNot { it.component in updates || it.component == BatteryComponent.HEADSET } + updates.values).toSet()
                     } else {
                         updates.values.toSet()
                     }
 
                     state.copy(
                         battery = merged,
-                        aacpPackets = state.aacpPackets + batteryPacket
+                        primaryComponent = if (hasHeadsetBattery) DeviceComponent.HEADSET else state.primaryComponent,
+                        aacpPacketCount = state.aacpPacketCount + 1,
+                        aacpPackets = appendBoundedPacket(state.aacpPackets, batteryPacket)
                     )
                 }
             }
 
             MessageOpcode.CONTROL_COMMAND -> {
-                val controlCommandPacket = ControlCommandPacket.parse(packet)
+                val controlCommandPacket = try {
+                    ControlCommandPacket.parse(packet)
+                } catch (e: IllegalArgumentException) {
+                    Log.w(TAG, "Ignoring unknown control command packet: ${e.message}")
+                    return
+                }
                 val controlCommand = controlCommandPacket.controlCommand
 
                 Log.i(TAG, "Received control command: ${controlCommand.identifier}, value: ${controlCommand.value.toHexString()}")
@@ -307,18 +397,27 @@ class AACPManager(private val device: AppleDevice) {
 
                 device.updateState {
                     it.copy(
-                        aacpPackets = it.aacpPackets + controlCommandPacket
+                        aacpPacketCount = it.aacpPacketCount + 1,
+                        aacpPackets = appendBoundedPacket(it.aacpPackets, controlCommandPacket)
                     )
                 }
             }
 
             MessageOpcode.EAR_DETECTION -> {
-                val earDetectionResponsePacket = EarDetectionResponsePacket.parse(packet, device.state.value.primaryComponent == DeviceComponent.LEFT)
+                val isOverEar = AirPodsSpecs.getSpec(device.metadata.value.model).isOverEar ||
+                    device.state.value.primaryComponent == DeviceComponent.HEADSET ||
+                    device.state.value.battery.any { it.component == BatteryComponent.HEADSET }
+                val earDetectionResponsePacket = EarDetectionResponsePacket.parse(
+                    packet = packet,
+                    isLeftPrimary = device.state.value.primaryComponent == DeviceComponent.LEFT,
+                    isOverEar = isOverEar
+                )
 
                 device.updateState {
                     it.copy(
                         componentState = earDetectionResponsePacket.componentStates,
-                        aacpPackets = it.aacpPackets + earDetectionResponsePacket
+                        aacpPacketCount = it.aacpPacketCount + 1,
+                        aacpPackets = appendBoundedPacket(it.aacpPackets, earDetectionResponsePacket)
                     )
                 }
             }
@@ -332,7 +431,8 @@ class AACPManager(private val device: AppleDevice) {
                 device.updateState {
                     it.copy(
                         conversationAwarenessState = payload.getOrElse(3, {0}).toInt(),
-                        aacpPackets = it.aacpPackets + packet
+                        aacpPacketCount = it.aacpPacketCount + 1,
+                        aacpPackets = appendBoundedPacket(it.aacpPackets, packet)
                     )
                 }
             }
@@ -371,7 +471,8 @@ class AACPManager(private val device: AppleDevice) {
 
                 device.updateState {
                     it.copy(
-                        aacpPackets = it.aacpPackets + packet
+                        aacpPacketCount = it.aacpPacketCount + 1,
+                        aacpPackets = appendBoundedPacket(it.aacpPackets, packet)
                     )
                 }
             }
@@ -390,7 +491,8 @@ class AACPManager(private val device: AppleDevice) {
 
                 device.updateState {
                     it.copy(
-                        aacpPackets = it.aacpPackets + packet
+                        aacpPacketCount = it.aacpPacketCount + 1,
+                        aacpPackets = appendBoundedPacket(it.aacpPackets, packet)
                     )
                 }
             }
@@ -398,11 +500,13 @@ class AACPManager(private val device: AppleDevice) {
             MessageOpcode.AUDIO_SOURCE -> {
                 try {
                     val packet = AudioSourcePacket.parse(packet)
+                    Log.i(TAG, "Audio source changed: mac=${packet.audioSource.mac}, type=${packet.audioSource.type}")
 
                     device.updateState {
                         it.copy(
                             audioSource = packet.audioSource,
-                            aacpPackets = it.aacpPackets + packet
+                            aacpPacketCount = it.aacpPacketCount + 1,
+                            aacpPackets = appendBoundedPacket(it.aacpPackets, packet)
                         )
                     }
                 } catch (e: Exception) {
@@ -411,13 +515,24 @@ class AACPManager(private val device: AppleDevice) {
             }
 
             MessageOpcode.CONNECTED_DEVICES -> {
+                receivedInitialData.set(true)
                 try {
-                    val packet = ConnectedDevicesPacket.parse(packet)
+                    val packet = ConnectedDevicesPacket.parse(packet, device.state.value.connectedDevices)
 
-                    device.updateState {
-                        it.copy (
-                            connectedDevices = packet.connectedDevices,
-                            aacpPackets = it.aacpPackets + packet
+                    device.updateState { state ->
+                        val merged = packet.connectedDevices.map { incoming ->
+                            val existingType = state.connectedDevices.find { it.macAddress == incoming.macAddress }?.type
+                            if (incoming.type == null && existingType != null) {
+                                incoming.copy(type = existingType)
+                            } else {
+                                incoming
+                            }
+                        }
+                        Log.i(TAG, "Connected devices (${merged.size}): ${merged.joinToString { "${it.macAddress}(${it.type ?: "?"},${"%02X".format(it.info1)}/${"%02X".format(it.info2)})" }}")
+                        state.copy(
+                            connectedDevices = merged,
+                            aacpPacketCount = state.aacpPacketCount + 1,
+                            aacpPackets = appendBoundedPacket(state.aacpPackets, packet)
                         )
                     }
                 } catch (e: Exception) {
@@ -426,29 +541,33 @@ class AACPManager(private val device: AppleDevice) {
             }
 
             MessageOpcode.SMART_ROUTING_RESPONSE -> {
+                if (packet.size < 12) {
+                    Log.w(TAG, "Ignoring truncated Smart Routing response (${packet.size} bytes)")
+                    return
+                }
                 val packetString = packet.decodeToString()
                 val sender =
                     packet.sliceArray(6..11).reversedArray().joinToString(":") { "%02X".format(it) }
 
-                // if (connectedDevices.find { it.mac == sender }?.type == null && packetString.contains("btName")) {
-                //     val nameStartIndex = packetString.indexOf("btName") + 8
-                //     val nameEndIndex = if (packetString.contains("other")) (packetString.indexOf("otherDevice") - 1) else (packetString.indexOf("nearbyAudio") - 1)
-                //     val name = packet.sliceArray(nameStartIndex..nameEndIndex).decodeToString()
-                //     connectedDevices.find { it.mac == sender }?.type = name
-                //     Log.d(TAG, "Device $sender is named $name")
-                // } // doesn't work, it's different for Mac and iPad. just hardcoding for now
-                if ("iPad" in packetString) {
-                    device.state.value.connectedDevices.find { it.macAddress.value == sender }?.type = "iPad"
-                } else if ("Mac" in packetString) {
-                    device.state.value.connectedDevices.find { it.macAddress.value == sender }?.type = "Mac"
-                } else if ("iPhone" in packetString) { // not sure if this is it - don't have an iphone
-                    device.state.value.connectedDevices.find { it.macAddress.value == sender }?.type = "iPhone"
-                } else if ("Linux" in packetString) {
-                    device.state.value.connectedDevices.find { it.macAddress.value == sender }?.type = "Linux"
-                } else if ("Android" in packetString) {
-                    device.state.value.connectedDevices.find { it.macAddress.value == sender }?.type = "Android"
+                val parsedBtName = extractOpackString(packet, "btName")
+                val resolvedType = when {
+                    !parsedBtName.isNullOrBlank() -> parsedBtName
+                    "iPad" in packetString -> "iPad"
+                    "Mac" in packetString -> "Mac"
+                    "iPhone" in packetString -> "iPhone"
+                    "Linux" in packetString -> "Linux"
+                    "Android" in packetString -> "Android"
+                    else -> null
                 }
-                Log.i(TAG, "Smart Routing Response from $sender: $packetString, type: ${device.state.value.connectedDevices.find { it.macAddress.value == sender }?.type}")
+                if (resolvedType != null) {
+                    device.updateState { state ->
+                        val updated = state.connectedDevices.map { dev ->
+                            if (dev.macAddress.value == sender) dev.copy(type = resolvedType) else dev
+                        }
+                        state.copy(connectedDevices = updated)
+                    }
+                }
+                Log.i(TAG, "Smart Routing Response from $sender: $packetString, type: ${resolvedType ?: device.state.value.connectedDevices.find { it.macAddress.value == sender }?.type}")
                 if (packetString.contains("SetOwnershipToFalse")) {
                     CoroutineScope(Dispatchers.IO).launch {
                         device.emitEvent(
@@ -476,7 +595,8 @@ class AACPManager(private val device: AppleDevice) {
 
                 device.updateState {
                     it.copy(
-                        aacpPackets = it.aacpPackets + packet
+                        aacpPacketCount = it.aacpPacketCount + 1,
+                        aacpPackets = appendBoundedPacket(it.aacpPackets, packet)
                     )
                 }
             }
@@ -524,20 +644,37 @@ class AACPManager(private val device: AppleDevice) {
                         headphoneAccommodation = eqData,
                         headphoneAccommodationEnabledForMedia = eqOnMedia,
                         headphoneAccommodationEnabledForPhone = eqOnPhone,
-                        aacpPackets = it.aacpPackets + packet
+                        aacpPacketCount = it.aacpPacketCount + 1,
+                        aacpPackets = appendBoundedPacket(it.aacpPackets, packet)
                     )
                 }
             }
 
             MessageOpcode.INFORMATION -> {
+                receivedInitialData.set(true)
                 val informationPacket = InformationPacket.parse(packet)
 
                 device.updateState {
                     it.copy(
-                        aacpPackets = it.aacpPackets + informationPacket
+                        aacpPacketCount = it.aacpPacketCount + 1,
+                        aacpPackets = appendBoundedPacket(it.aacpPackets, informationPacket)
                     )
                 }
-                device.updateMetadata { informationPacket.metadata }
+                device.updateMetadata { previous ->
+                    val parsed = informationPacket.metadata
+                    val resolvedModel = if (parsed.model != AirPodsModel.UNKNOWN) parsed.model else previous.model
+                    val resolvedModelName = if (parsed.model != AirPodsModel.UNKNOWN) {
+                        parsed.modelName
+                    } else {
+                        previous.modelName.ifBlank { AirPodsSpecs.getSpec(resolvedModel).displayName }
+                    }
+                    parsed.copy(
+                        name = parsed.name.ifBlank { previous.name },
+                        model = resolvedModel,
+                        modelName = resolvedModelName,
+                        color = previous.color
+                    )
+                }
             }
 
             MessageOpcode.CUSTOM_EQ -> {
@@ -549,7 +686,8 @@ class AACPManager(private val device: AppleDevice) {
                     device.updateState {
                         it.copy(
                             customEq = customEq,
-                            aacpPackets = it.aacpPackets + customEqPacket
+                            aacpPacketCount = it.aacpPacketCount + 1,
+                            aacpPackets = appendBoundedPacket(it.aacpPackets, customEqPacket)
                         )
                     }
                 } catch (e: Exception) {
@@ -574,11 +712,13 @@ class AACPManager(private val device: AppleDevice) {
                     val extra2 = packet[13]
                     Log.i(TAG, "Received MAC address packet: $macAddress, extra1: ${extra1.toHexString()}, extra2: ${extra2.toHexString()}")
                     device.updateState {
+                        val macPacket = AACPPacket.createUnknownPacket(
+                            opcode = MessageOpcode.MAC_ADDRESS,
+                            payload = packet.copyOfRange(6, packet.size)
+                        )
                         it.copy(
-                            aacpPackets = it.aacpPackets + AACPPacket.createUnknownPacket(
-                                opcode = MessageOpcode.MAC_ADDRESS,
-                                payload = packet.copyOfRange(6, packet.size)
-                            )
+                            aacpPacketCount = it.aacpPacketCount + 1,
+                            aacpPackets = appendBoundedPacket(it.aacpPackets, macPacket)
                         )
                     }
                 } catch (e: Exception) {
@@ -593,10 +733,12 @@ class AACPManager(private val device: AppleDevice) {
                 )
                 device.updateState {
                     it.copy(
-                        aacpPackets = it.aacpPackets + packet
+                        aacpPacketCount = it.aacpPacketCount + 1,
+                        aacpPackets = appendBoundedPacket(it.aacpPackets, packet)
                     )
                 }
-                Log.d(TAG, "Unhandled messageOpcode received: 0x${opcode.toHexString()}")
+                val preview = packet.payload.take(24).joinToString(" ") { "%02X".format(it) }
+                Log.d(TAG, "Unhandled messageOpcode received: 0x${opcode.toHexString()} (len=${packet.payload.size}, head=$preview)")
             }
         }
     }
@@ -779,100 +921,116 @@ class AACPManager(private val device: AppleDevice) {
 
     fun sendMediaInformataion(selfMacAddress: String, streamingState: Boolean = false): Boolean {
         if (selfMacAddress.length != 17 || !selfMacAddress.matches(Regex("([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}"))) {
-            // throw IllegalArgumentException("MAC address must be 6 bytes")
             Log.d(TAG, "Invalid MAC address format, got: selfMacAddress=$selfMacAddress")
             return false
         }
         Log.d(TAG, "SELFMAC: $selfMacAddress")
-        val targetMac = device.state.value.connectedDevices.find { it.macAddress.value != selfMacAddress }?.macAddress
-        if (targetMac == null) {
-            Log.w(TAG, "Cannot send Media Information packet: No connected device found")
+        val targets = device.state.value.connectedDevices
+            .map { it.macAddress }
+            .filter { it.value != selfMacAddress }
+        if (targets.isEmpty()) {
+            Log.w(TAG, "Cannot send Media Information packet: No connected peer device found")
             return false
         }
-        Log.d(TAG, "Sending Media Information packet to $targetMac")
-
-        val buffer = ByteBuffer.allocate(138)
-        buffer.put(
-            targetMac.value.split(":").map { it.toInt(16).toByte() }.toByteArray().reversedArray()
-        )
-        buffer.put(
-            byteArrayOf(
-                0x82.toByte(), // related to the length
-                0x00
+        var success = false
+        for (targetMac in targets) {
+            if (!streamingState) {
+                // Report idle state (playingApp="NA", hostStreamingState="NO", otherDeviceAudioCategory=100)
+                // so iOS Smart Routing is never blocked from auto-switching back.
+                success = sendMediaInformationNewDevice(selfMacAddress, targetMac.value) || success
+                continue
+            }
+            Log.d(TAG, "Sending Media Information packet to $targetMac (streaming=true)")
+            val streamingBytes = "YES".toByteArray()
+            val opackLen = 127 + streamingBytes.size // 130 for "YES"
+            val buffer = ByteBuffer.allocate(8 + opackLen)
+            buffer.put(
+                targetMac.value.split(":").map { it.toInt(16).toByte() }.toByteArray().reversedArray()
             )
-        )
-        buffer.put(byteArrayOf(0x01, 0xE5.toByte(), 0x4A)) // unknown, constant
-        buffer.put("PlayingApp".toByteArray())
-        buffer.put(byteArrayOf(0x56)) // 'V', seems like an identifier or a separator
-        buffer.put("com.google.ios.youtube".toByteArray()) // package name, hardcoding for now, aforementioned reason
-        buffer.put(byteArrayOf(0x52)) // 'R'
-        buffer.put("HostStreamingState".toByteArray())
-        buffer.put(byteArrayOf(0x42)) // 'B'
-        buffer.put((if (streamingState) "YES" else "NO").toByteArray()) // streaming state
-        buffer.put(0x49) // 'I'
-        buffer.put("btAddress".toByteArray()) // self MAC
-        buffer.put(0x51) // 'Q'
-        buffer.put(selfMacAddress.toByteArray()) // self MAC
-        buffer.put("btName".toByteArray()) // self name
-        buffer.put(0x47) // 'D'
-        buffer.put("Android".toByteArray()) // if set to iPad, shows "Moved to iPad", but most likely we're running on a phone. setting to anything else of the same length will show iPhone instead.
-        buffer.put(0x58) // 'X'
-        buffer.put("otherDevice".toByteArray())
-        buffer.put("AudioCategory".toByteArray())
-        buffer.put(byteArrayOf(0x31, 0x2D, 0x01))
+            buffer.put(
+                byteArrayOf(
+                    (opackLen and 0xFF).toByte(),
+                    ((opackLen shr 8) and 0xFF).toByte()
+                )
+            )
+            buffer.put(byteArrayOf(0x01, 0xE5.toByte(), 0x4A))
+            buffer.put("PlayingApp".toByteArray())
+            buffer.put(0x56.toByte())
+            buffer.put("com.google.ios.youtube".toByteArray())
+            buffer.put(0x52.toByte())
+            buffer.put("HostStreamingState".toByteArray())
+            buffer.put((0x40 + streamingBytes.size).toByte())
+            buffer.put(streamingBytes)
+            buffer.put(0x49.toByte())
+            buffer.put("btAddress".toByteArray())
+            buffer.put(0x51.toByte())
+            buffer.put(selfMacAddress.toByteArray())
+            buffer.put(0x46.toByte())
+            buffer.put("btName".toByteArray())
+            buffer.put(0x47.toByte())
+            buffer.put("Android".toByteArray())
+            buffer.put(0x58.toByte())
+            buffer.put("otherDeviceAudioCategory".toByteArray())
+            buffer.put(byteArrayOf(0x31, 0x2D, 0x01))
 
-        val packet = AACPPacket.createUnknownPacket(
-            opcode = MessageOpcode.SMART_ROUTING,
-            payload = buffer.array()
-        )
-
-        return sendPacket(packet)
+            val packet = AACPPacket.createUnknownPacket(
+                opcode = MessageOpcode.SMART_ROUTING,
+                payload = buffer.array()
+            )
+            success = sendPacket(packet) || success
+        }
+        return success
     }
 
     fun sendSmartRoutingShowUI(selfMacAddress: String): Boolean {
         if (selfMacAddress.length != 17 || !selfMacAddress.matches(Regex("([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}"))) {
-            // throw IllegalArgumentException("MAC address must be 6 bytes")
             Log.w(TAG, "Invalid MAC address format, got: selfMacAddress=$selfMacAddress")
             return false
         }
 
-        val targetMac = device.state.value.connectedDevices.find { it.macAddress.value != selfMacAddress }?.macAddress
-        if (targetMac == null) {
-            Log.w(TAG, "Cannot send Smart Routing Show UI packet: No connected device found")
+        val targets = device.state.value.connectedDevices
+            .map { it.macAddress }
+            .filter { it.value != selfMacAddress }
+        if (targets.isEmpty()) {
+            Log.w(TAG, "Cannot send Smart Routing Show UI packet: No connected peer device found")
             return false
         }
-        Log.d(TAG, "Sending Smart Routing Show UI packet to $targetMac")
+        var success = false
+        for (targetMac in targets) {
+            Log.d(TAG, "Sending Smart Routing Show UI packet to $targetMac")
 
-        val buffer = ByteBuffer.allocate(134)
-        buffer.put(
-            targetMac.value.split(":").map { it.toInt(16).toByte() }.toByteArray().reversedArray()
-        )
-        buffer.put(byteArrayOf(0x7E, 0x00))
-        buffer.put(byteArrayOf(0x01, 0xE6.toByte(), 0x5B))
-        buffer.put("SmartRoutingKeyShowNearbyUI".toByteArray())
-        buffer.put(0x01) // separator?
-        buffer.put(0x4A)
-        buffer.put("localscore".toByteArray())
-        buffer.put(0x31, 0x2D)
-        buffer.put(0x01)
-        buffer.put(0x46)
-        buffer.put("reasonHhijackv2".toByteArray())
-        buffer.put(0x51.toByte())
-        buffer.put("audioRoutingScore".toByteArray())
-        buffer.put(0xA2.toByte())
-        buffer.put(0x5F)
-        buffer.put("audioRoutingSetOwnershipToFalse".toByteArray())
-        buffer.put(0x01)
-        buffer.put(0x4B)
-        buffer.put("remotescore".toByteArray())
-        buffer.put(0xA2.toByte())
+            val buffer = ByteBuffer.allocate(134)
+            buffer.put(
+                targetMac.value.split(":").map { it.toInt(16).toByte() }.toByteArray().reversedArray()
+            )
+            buffer.put(byteArrayOf(0x7E, 0x00))
+            buffer.put(byteArrayOf(0x01, 0xE6.toByte(), 0x5B))
+            buffer.put("SmartRoutingKeyShowNearbyUI".toByteArray())
+            buffer.put(0x01)
+            buffer.put(0x4A)
+            buffer.put("localscore".toByteArray())
+            buffer.put(byteArrayOf(0x31, 0x2D, 0x01))
+            buffer.put(0x46)
+            buffer.put("reason".toByteArray())
+            buffer.put(0x48)
+            buffer.put("Hijackv2".toByteArray())
+            buffer.put(0x51.toByte())
+            buffer.put("audioRoutingScore".toByteArray())
+            buffer.put(0xA2.toByte())
+            buffer.put(0x5F)
+            buffer.put("audioRoutingSetOwnershipToFalse".toByteArray())
+            buffer.put(0x01)
+            buffer.put(0x4B)
+            buffer.put("remotescore".toByteArray())
+            buffer.put(0xA2.toByte())
 
-        val packet = AACPPacket.createUnknownPacket(
-            opcode = MessageOpcode.SMART_ROUTING,
-            payload = buffer.array()
-        )
-
-        return sendPacket(packet)
+            val packet = AACPPacket.createUnknownPacket(
+                opcode = MessageOpcode.SMART_ROUTING,
+                payload = buffer.array()
+            )
+            success = sendPacket(packet) || success
+        }
+        return success
     }
 
     fun sendHijackReversed(selfMacAddress: String): Boolean {
@@ -1025,7 +1183,34 @@ class AACPManager(private val device: AppleDevice) {
         sendPacket(packet)
     }
 
+    private fun extractOpackString(packet: ByteArray, key: String): String? {
+        val keyBytes = key.toByteArray(Charsets.UTF_8)
+        outer@ for (i in 0..(packet.size - keyBytes.size - 2)) {
+            for (j in keyBytes.indices) {
+                if (packet[i + j] != keyBytes[j]) continue@outer
+            }
+            val tagPos = i + keyBytes.size
+            val tag = packet[tagPos].toInt() and 0xFF
+            if (tag in 0x41..0x60) {
+                val len = tag - 0x40
+                val start = tagPos + 1
+                if (start + len <= packet.size) {
+                    return packet.copyOfRange(start, start + len).decodeToString().trim()
+                }
+            } else if (tag == 0x61 && tagPos + 1 < packet.size) {
+                val len = packet[tagPos + 1].toInt() and 0xFF
+                val start = tagPos + 2
+                if (len > 0 && start + len <= packet.size) {
+                    return packet.copyOfRange(start, start + len).decodeToString().trim()
+                }
+            }
+        }
+        return null
+    }
+
     fun disconnect() {
+        socketAlive.set(false)
+        receivedInitialData.set(false)
         try {
             socket?.close()
         } catch (e: Exception) {
@@ -1035,13 +1220,18 @@ class AACPManager(private val device: AppleDevice) {
         socket = null
         device.updateState {
             it.copy(
+                owns = true,
+                audioSource = me.kavishdevar.librepods.core.bluetooth.aacp.types.AudioSource(
+                    me.kavishdevar.librepods.core.bluetooth.MacAddress("00:00:00:00:00:00"),
+                    me.kavishdevar.librepods.core.bluetooth.aacp.types.AudioSourceType.NONE
+                ),
                 battery = it.battery.map { battery ->
                     battery.copy(
                         status = BatteryStatus.DISCONNECTED
                     )
                 }.toSet(),
                 connectedDevices = emptyList(),
-                controlStates = emptyMap(),
+                aacpPacketCount = 0L,
                 aacpPackets = emptyList(),
                 headTrackingState = BuddyState.INACTIVE,
                 hrmState = BuddyState.INACTIVE,
@@ -1109,22 +1299,34 @@ class AACPManager(private val device: AppleDevice) {
 
         var offset = 6
         val capabilityCount = packet[offset++].toInt() and 0xFF
+        Log.i(
+            TAG,
+            "Raw CAPABILITIES packet (${packet.size}B, count=$capabilityCount): ${packet.joinToString(" ") { "%02X".format(it) }}"
+        )
 
         val capabilities = mutableSetOf<CapabilityEntry>()
 
-        repeat(capabilityCount) {
+        for (i in 0 until capabilityCount) {
             if (offset >= packet.size) {
-                throw IllegalArgumentException("Unexpected end of packet")
+                Log.w(TAG, "Capabilities packet ended early at index $i/$capabilityCount")
+                break
             }
 
             val capabilityId = packet[offset++]
             val capability = Capability.fromByte(capabilityId)
-                ?: throw IllegalArgumentException(
-                    "Unknown capability 0x%02X".format(capabilityId.toInt() and 0xFF)
+            if (capability == null) {
+                Log.w(
+                    TAG,
+                    "Unknown capability 0x%02X at offset ${offset - 1}; stopping parse with ${capabilities.size} capabilities".format(
+                        capabilityId.toInt() and 0xFF
+                    )
                 )
+                break
+            }
 
             if (offset + capability.valueSize > packet.size) {
-                throw IllegalArgumentException("Truncated packet")
+                Log.w(TAG, "Truncated capability value for ${capability.name}")
+                break
             }
 
             capabilities += CapabilityEntry(
