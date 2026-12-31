@@ -1,3 +1,32 @@
+# LibrePods — AirPods Max 2 (`A3454`) & Android 17 / HyperOS 4 Fork
+
+> This branch (`max2-hyperos`) is a public GPLv3 fork of **[kavishdevar/librepods](https://github.com/kavishdevar/librepods)** (`android/rewrite` @ `6221619`). Upstream billing and license terms are **completely unmodified**. See [FORK_NOTES.md](./FORK_NOTES.md) for commit-level notes.
+>
+> 本分支（`max2-hyperos`）基于上游 **[kavishdevar/librepods](https://github.com/kavishdevar/librepods)**（`android/rewrite` @ `6221619`），专注适配 **AirPods Max 2（`A3454` 紫色 / 固件 `9503472`）** 以及 **HyperOS 4 / Android 17 + Vector LSPosed** 下的双设备无缝切换。**未修改任何上游付费/授权逻辑。**
+
+| Layer / 模块 | What Changed / 核心改动 |
+| --- | --- |
+| **Max 2 (`A3454`) Protocol** | BLE `0x2D20` model mapping, purple finish byte `0x16`, `Capability.UNKNOWN_70`/`0x80` (parses all **31/31** entries on firmware `9503472`), over-ear `0x06` wear detection, single-unit `HEADSET (0x01)` battery in Island / Widget / Proximity Card, finish picker + `ic_airpods_max.xml`. |
+| **Keep-Alive (`ATT PSM 0x1F`)** | `ATTManager` listens on BR/EDR L2CAP `PSM 0x1F` via `hiddenapibypass` and replies symmetrically to peer ATT requests, preventing the ~35s ACL drop on firmware `9A348+` / `9503472`. |
+| **Android 17 BT Hooks** | `+XAPL=iPhone,0` HFP rewrite, `A2DP`/`HFP` `setConnectionPolicy` + `HFP.connect` hooks for LibrePods, **UID-1002 `MediaKeyBridge`** for background resume on Android 17, and ELF64 bounds/short-read checks in `fluoride_hooks.cpp`. |
+| **Dual-Host Smart Routing** | Silent TiPi standby join, bounded blind bonded fallback (Max 2 stops emitting resolvable `0x07` frames while steady on iPhone), lock-free `STREAM_MUSIC` mute guard (`handoffMuteGen`), single-shot `activateA2dpDevice()`, `450ms` deferred HFP connect (`590–632ms` `setActiveDevice` / `0.89–1.48s` handoff observed on-device prior to latest leak-fix rebuild). |
+| **Leak & UI Freeze Fixes** | `aacpPackets` capped to 120 entries + `O(1)` `aacpPacketCount`, `MediaController.detach()`, `unregisterTelephonyCallback`, `BLEManager` single-thread IO scan worker (`Channel` + LRU + reused `Cipher`), `ATTManager` `bearerOpLock` split, overlay `updateContext()` teardown & bitmap `remember`. |
+
+```mermaid
+flowchart LR
+    AirPods["AirPods Max 2 (A3454 / 9503472)"] <-->|"AACP 0x1001 + Smart Routing 0x10"| Svc["LibrePodsService"]
+    AirPods <-->|"Incoming L2CAP PSM 0x1F"| ATT["ATTManager (Server + Responder)"]
+    Svc -->|"UID-1002 MediaKeyBridge / policy=0,100"| BT["com.android.bluetooth (Vector LSPosed Hooks)"]
+    BT <-->|"A2DP / HFP + +XAPL=iPhone,0"| AirPods
+    Svc -->|"0ms mute guard (lock-free)"| MC["MediaController"]
+    AirPods <-->|"0x004C BLE (IO Worker + LRU)"| BLE["BLEManager"]
+```
+
+**Environment tested / 实测环境**: Xiaomi Pad 7 Pro (`HyperOS 4`, Android 17 / SDK 37, KernelSU + ZygiskNext + Vector 2.2 LSPosed) ↔ iPhone ↔ Purple AirPods Max 2 (`A3454`, firmware `9503472`).  
+**Build / 编译**: Set `sdk.dir` (and optional `ndkPath`) in `android/local.properties` (or `ANDROID_NDK_HOME`), then run `gradlew.bat :app:assembleFossDebug --console=plain` inside `android/`.
+
+---
+
 > [!WARNING]
 > librepods.org is not an official website of the LibrePods project. It inaccurately claims to be the official website of the project by claiming copyrights and using the LibrePods logo in the footer. And at the same time, they say that the project is not affiliated with the LibrePods project or its developers.
 > 
