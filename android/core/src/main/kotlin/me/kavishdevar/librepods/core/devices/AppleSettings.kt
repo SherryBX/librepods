@@ -3,6 +3,7 @@ package me.kavishdevar.librepods.core.devices
 import androidx.annotation.IntRange
 import kotlinx.serialization.Serializable
 import me.kavishdevar.librepods.core.data.StemAction
+import me.kavishdevar.librepods.core.data.apple.DeviceColor
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -34,7 +35,7 @@ data class AppleSettings(
 
     val connectOnMediaWhenAccessoryDisconnected: Boolean = true,
     val connectOnMediaWhenAccessoryIdle: Boolean = true,
-    val connectOnMediaWhenAccessoryMusic: Boolean = false,
+    val connectOnMediaWhenAccessoryMusic: Boolean = true,
 
     val conversationAwarenessPauseMusicEnabled: Boolean = false, // conversation_awareness_pause_music
     val relativeConversationAwarenessVolumeEnabled: Boolean = true, // relative_conversation_awareness_volume
@@ -44,4 +45,6 @@ data class AppleSettings(
 
     val hrmAlertEnabled: Boolean = false,
     @IntRange(from = 120, to = 200) val hrmAlertThreshold: Int = 150,
+
+    val colorOverride: DeviceColor? = null,
 ): DeviceSettings

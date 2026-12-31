@@ -27,4 +27,11 @@ data class AppleMetadata(
 ): DeviceMetadata {
     override val iconName: String
         get() = AirPodsSpecs.getSpec(model).genericIconName
+
+    fun displayFirmwareVersion(): String =
+        version3.ifBlank { version1.ifBlank { version2 } }
+
+    fun firmwareMajorVersion(): Int? =
+        listOf(version3, version1, version2)
+            .firstNotNullOfOrNull { it.trim().firstOrNull()?.digitToIntOrNull() }
 }

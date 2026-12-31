@@ -22,6 +22,7 @@ import androidx.annotation.DrawableRes
 import androidx.annotation.RawRes
 import kotlinx.serialization.Serializable
 import me.kavishdevar.librepods.core.R
+import me.kavishdevar.librepods.core.data.apple.DeviceColor
 
 data class ComponentSpec(
     val type: DeviceComponent,
@@ -53,13 +54,21 @@ enum class AirPodsModel {
                 spec.modelNumbers.contains(modelNumber)
             }?.key ?: UNKNOWN
         }
+
+        fun fromBleModelId(modelId: Int): AirPodsModel {
+            return AirPodsSpecs.specs.entries.firstOrNull { (_, spec) ->
+                spec.bleModelIds.contains(modelId)
+            }?.key ?: UNKNOWN
+        }
     }
 }
 
 data class AirPodsSpec(
     val modelNumbers: Set<String>,
+    val bleModelIds: Set<Int> = emptySet(),
     val name: String,
     val displayName: String,
+    val isOverEar: Boolean = false,
     val components: Set<ComponentSpec> = emptySet(),
     val genericIconName: String = "AirPodsPro3",
     @DrawableRes val primaryImageRes: Int = R.drawable.img_airpods_pro_2_buds,
@@ -426,8 +435,10 @@ object AirPodsSpecs {
         ),
         AirPodsModel.AIRPODS_MAX_LIGHTNING to AirPodsSpec(
             modelNumbers = setOf("A2096"),
+            bleModelIds = setOf(0x0A20),
             name = "AirPods Max (Lightning)",
             displayName = "AirPods Max",
+            isOverEar = true,
             components = setOf(
                 ComponentSpec(
                     type = DeviceComponent.HEADSET,
@@ -436,32 +447,20 @@ object AirPodsSpecs {
                 )
             ),
             genericIconName = "AirPodsMax",
-            primaryImageRes = R.drawable.img_airpods_max_1_dark_grey, // TODO: handle color
+            primaryImageRes = R.drawable.img_airpods_max_1_dark_grey,
+            caseImageRes = null,
             baseCapabilities = setOf(
                 BaseCapability.LISTENING_MODE,
+                BaseCapability.DIGITAL_CROWN,
+                BaseCapability.NOISE_CONTROL_BUTTON,
             )
         ),
         AirPodsModel.AIRPODS_MAX_USBC to AirPodsSpec(
             modelNumbers = setOf("A3184"),
+            bleModelIds = setOf(0x1F20),
             name = "AirPods Max (USB-C)",
             displayName = "AirPods Max",
-            components = setOf(
-                ComponentSpec(
-                    type = DeviceComponent.HEADSET,
-                    iconName = "AirPodsMax",
-                    label = "Headset"
-                ),
-            ),
-            genericIconName = "AirPodsMax",
-            primaryImageRes = R.drawable.img_airpods_max_1_dark_grey,
-            baseCapabilities = setOf(
-                BaseCapability.LISTENING_MODE,
-            )
-        ),
-        AirPodsModel.AIRPODS_MAX_2 to AirPodsSpec(
-            modelNumbers = setOf("A3454"),
-            name = "AirPods Max 2",
-            displayName = "AirPods Max 2",
+            isOverEar = true,
             components = setOf(
                 ComponentSpec(
                     type = DeviceComponent.HEADSET,
@@ -471,12 +470,39 @@ object AirPodsSpecs {
             ),
             genericIconName = "AirPodsMax",
             primaryImageRes = R.drawable.img_airpods_max_2_black,
+            caseImageRes = null,
+            baseCapabilities = setOf(
+                BaseCapability.LISTENING_MODE,
+                BaseCapability.DIGITAL_CROWN,
+                BaseCapability.NOISE_CONTROL_BUTTON,
+            )
+        ),
+        AirPodsModel.AIRPODS_MAX_2 to AirPodsSpec(
+            modelNumbers = setOf("A3454"),
+            bleModelIds = setOf(0x2D20),
+            name = "AirPods Max 2",
+            displayName = "AirPods Max 2",
+            isOverEar = true,
+            components = setOf(
+                ComponentSpec(
+                    type = DeviceComponent.HEADSET,
+                    iconName = "AirPodsMax",
+                    label = "Headset"
+                ),
+            ),
+            genericIconName = "AirPodsMax",
+            primaryImageRes = R.drawable.img_airpods_max_2_purple,
+            caseImageRes = null,
             baseCapabilities = setOf(
                 BaseCapability.LISTENING_MODE,
                 BaseCapability.CONVERSATION_AWARENESS,
+                BaseCapability.HEAD_GESTURES,
                 BaseCapability.LOUD_SOUND_REDUCTION,
+                BaseCapability.SLEEP_DETECTION,
                 BaseCapability.ADAPTIVE_AUDIO,
                 BaseCapability.ADAPTIVE_VOLUME,
+                BaseCapability.DIGITAL_CROWN,
+                BaseCapability.NOISE_CONTROL_BUTTON,
             )
         ),
         AirPodsModel.UNKNOWN to AirPodsSpec(
@@ -502,6 +528,48 @@ object AirPodsSpecs {
         )
     )
     fun getSpec(model: AirPodsModel): AirPodsSpec = specs[model] ?: specs[AirPodsModel.UNKNOWN]!!
+
+    @DrawableRes
+    fun getPrimaryImageRes(spec: AirPodsSpec, color: DeviceColor): Int {
+        val model = specs.entries.firstOrNull { it.value == spec }?.key ?: AirPodsModel.UNKNOWN
+        return getPrimaryImageRes(model, color)
+    }
+
+    @DrawableRes
+    fun getPrimaryImageRes(model: AirPodsModel, color: DeviceColor): Int {
+        val spec = getSpec(model)
+        return when (model) {
+            AirPodsModel.AIRPODS_MAX_2, AirPodsModel.AIRPODS_MAX_USBC -> when (color) {
+                DeviceColor.Midnight, DeviceColor.Black, DeviceColor.SpaceGray, DeviceColor.Gray ->
+                    R.drawable.img_airpods_max_2_black
+                DeviceColor.Blue, DeviceColor.DarkBlue, DeviceColor.LightBlue, DeviceColor.SkyBlue ->
+                    R.drawable.img_airpods_max_2_blue
+                DeviceColor.Orange, DeviceColor.RoseGold, DeviceColor.Red, DeviceColor.Pink ->
+                    R.drawable.img_airpods_max_2_orange
+                DeviceColor.Purple ->
+                    R.drawable.img_airpods_max_2_purple
+                DeviceColor.Starlight, DeviceColor.Silver, DeviceColor.White, DeviceColor.Gold, DeviceColor.Yellow ->
+                    R.drawable.img_airpods_max_2_silver
+                else -> spec.primaryImageRes
+            }
+
+            AirPodsModel.AIRPODS_MAX_LIGHTNING -> when (color) {
+                DeviceColor.SpaceGray, DeviceColor.Black, DeviceColor.Midnight, DeviceColor.Gray ->
+                    R.drawable.img_airpods_max_1_dark_grey
+                DeviceColor.Silver, DeviceColor.White, DeviceColor.Starlight ->
+                    R.drawable.img_airpods_max_1_silver
+                DeviceColor.Blue, DeviceColor.DarkBlue, DeviceColor.LightBlue, DeviceColor.SkyBlue ->
+                    R.drawable.img_airpods_max_1_blue
+                DeviceColor.Green ->
+                    R.drawable.img_airpods_max_1_green
+                DeviceColor.Pink, DeviceColor.Red, DeviceColor.RoseGold, DeviceColor.Orange ->
+                    R.drawable.img_airpods_max_1_red
+                else -> spec.primaryImageRes
+            }
+
+            else -> spec.primaryImageRes
+        }
+    }
 }
 
 @Serializable
@@ -517,5 +585,7 @@ enum class BaseCapability {
     ADAPTIVE_AUDIO,
     ADAPTIVE_VOLUME,
     SWIPE_FOR_VOLUME,
-    HRM
+    HRM,
+    DIGITAL_CROWN,
+    NOISE_CONTROL_BUTTON
 }

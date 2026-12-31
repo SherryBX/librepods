@@ -11,15 +11,23 @@ enum class AccessoryState {
 
     companion object {
         fun fromProximity(byte: Byte): AccessoryState {
-            return when (byte.toInt()) {
+            // AirPods Max 2 (A3454) encodes dual-connected states with +0x04 offset:
+            // single: 0x04=Idle, 0x05=Music, 0x06=Call, 0x07=Ringing
+            // dual:   0x08=Idle, 0x09=Music, 0x0A=Call, 0x0B=Ringing
+            return when (byte.toInt() and 0xFF) {
                 0x00 -> Disconnected
-                0x04 -> Idle
-                0x05 -> Music
-                0x06 -> Call
-                0x07 -> Ringing
-                0x09 -> HangingUp
+                0x04, 0x08 -> Idle
+                0x05, 0x09 -> Music
+                0x06, 0x0A -> Call
+                0x07, 0x0B -> Ringing
                 else -> Unknown
             }
+        }
+
+        /** Number of connected hosts encoded in proximity status byte (1 for 0x04..0x07, 2 for 0x08..0x0B). */
+        fun sourceCountFromProximity(byte: Byte): Int {
+            val value = byte.toInt() and 0xFF
+            return if (value > 0x0F) 0 else (value shr 2) and 0x03
         }
     }
 }

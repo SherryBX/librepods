@@ -19,10 +19,13 @@ import kotlin.time.Duration.Companion.seconds
 
 data class AppleState(
     val isLocallyConnected: Boolean = false,
+    val hostMacAddress: MacAddress? = null,
 
     val owns: Boolean = true,
 
     val state: AccessoryState = AccessoryState.Unknown, // from BLE
+    val sourceCount: Int = 0, // number of connected hosts reported by BLE proximity byte
+    val bleColorCode: Int? = null, // raw proximity pairing color byte (data[9])
     val caseLidOpen: Boolean = false,
     val lastDisconnected: Long = -1L,
 
@@ -61,5 +64,6 @@ data class AppleState(
     val hrmState: BuddyState = BuddyState.INACTIVE,
     val heartRateInterval: Duration = 1.seconds,
 
+    val aacpPacketCount: Long = 0L,
     val aacpPackets: List<AACPPacket> = emptyList(),
 ): DeviceState
