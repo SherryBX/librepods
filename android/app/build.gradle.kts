@@ -146,7 +146,12 @@ android {
         checkGeneratedSources = false
     }
 
-    ndkVersion = "30.0.14904198"
+    ndkVersion = "25.2.9519653"
+    val configuredNdkPath = props["ndkPath"]?.toString()?.takeIf { it.isNotBlank() }
+        ?: System.getenv("ANDROID_NDK_HOME")?.takeIf { it.isNotBlank() }
+    if (configuredNdkPath != null) {
+        ndkPath = configuredNdkPath
+    }
 
     flavorDimensions += "env"
 }

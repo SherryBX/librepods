@@ -23,6 +23,7 @@ captures/
 .cxx/
 *.apk
 output.json
+output/
 
 # IntelliJ
 *.iml
