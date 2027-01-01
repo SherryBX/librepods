@@ -378,11 +378,15 @@ class AACPManager(private val device: AppleDevice) {
                 Log.i(TAG, "Received control command: ${controlCommand.identifier}, value: ${controlCommand.value.toHexString()}")
 
                 device.updateState {
-                    it.copy(
-                        controlStates = it.controlStates.toMutableMap().apply {
-                            put(controlCommand.identifier, controlCommand.value)
-                        }
-                    )
+                    if (it.controlStates[controlCommand.identifier]?.contentEquals(controlCommand.value) == true) {
+                        it
+                    } else {
+                        it.copy(
+                            controlStates = it.controlStates.toMutableMap().apply {
+                                put(controlCommand.identifier, controlCommand.value.copyOf())
+                            }
+                        )
+                    }
                 }
 
                 if (controlCommand.identifier == ControlCommandIdentifier.OWNS_CONNECTION) {
@@ -744,16 +748,21 @@ class AACPManager(private val device: AppleDevice) {
     }
 
     fun sendControlCommand(identifier: Byte, value: ByteArray): Boolean {
-        val controlCommand = ControlCommand(ControlCommandIdentifier.fromByte(identifier) ?: return false, value)
+        val id = ControlCommandIdentifier.fromByte(identifier) ?: return false
+        val controlCommand = ControlCommand(id, value)
 
         val packet = ControlCommandPacket.create(controlCommand)
 
         device.updateState {
-            it.copy(
-                controlStates = it.controlStates.toMutableMap().apply {
-                    put(ControlCommandIdentifier.fromByte(identifier) ?: return false, value)
-                }
-            )
+            if (it.controlStates[id]?.contentEquals(value) == true) {
+                it
+            } else {
+                it.copy(
+                    controlStates = it.controlStates.toMutableMap().apply {
+                        put(id, value.copyOf())
+                    }
+                )
+            }
         }
 
         return sendPacket(packet)

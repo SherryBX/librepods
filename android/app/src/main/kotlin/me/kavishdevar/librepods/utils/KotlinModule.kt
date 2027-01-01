@@ -172,6 +172,10 @@ class KotlinModule: XposedModule() {
             }
 
             log(Log.INFO, TAG, "Successfully hooked updateIcon method in Bluetooth settings")
+        } catch (e: ClassNotFoundException) {
+            log(Log.INFO, TAG, "Settings icon controller not present in ${param.packageName}: $className")
+        } catch (e: NoSuchMethodException) {
+            log(Log.INFO, TAG, "Settings updateIcon signature changed in ${param.packageName}: ${e.message}")
         } catch (e: Exception) {
             log(Log.ERROR, TAG, "Failed to hook Bluetooth icon handler: ${e.message}")
         }

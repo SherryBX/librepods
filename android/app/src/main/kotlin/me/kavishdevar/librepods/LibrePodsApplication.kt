@@ -13,7 +13,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import me.kavishdevar.librepods.billing.BillingManager
 import me.kavishdevar.librepods.billing.BillingProviderFactory
 import me.kavishdevar.librepods.core.utils.GestureFeedback
@@ -68,10 +67,6 @@ class LibrePodsApplication: Application(), XposedServiceHelper.OnServiceListener
 
         XposedServiceHelper.registerListener(this)
 
-        runBlocking(Dispatchers.IO) {
-            appDataRepository.awaitInitialized()
-        }
-
         islandWindow = IslandWindow(applicationContext, appDataRepository.settings.value)
         proximityCardWindow = ProximityCardWindow(applicationContext, appDataRepository.settings.value)
 
@@ -91,6 +86,12 @@ class LibrePodsApplication: Application(), XposedServiceHelper.OnServiceListener
         }
 
         BillingManager.provider = BillingProviderFactory.create(this)
+        // Refresh cached purchase state after async DB load so Application.onCreate never blocks
+        // ContentProvider publishing under memory/I/O pressure.
+        scope.launch {
+            appDataRepository.awaitInitialized()
+            BillingManager.provider.queryPurchases()
+        }
         ProcessLifecycleOwner.get().lifecycle.addObserver(this)
 
         GestureFeedback.init(this)

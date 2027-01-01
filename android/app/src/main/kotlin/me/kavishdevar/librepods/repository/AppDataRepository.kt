@@ -1,5 +1,6 @@
 package me.kavishdevar.librepods.repository
 
+import android.util.Log
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -33,9 +34,14 @@ class AppDataRepository(
 
     init {
         scope.launch {
-            _settings.value = settingsDao.get() ?: AppSettingsEntity()
-            _state.value = stateDao.get() ?: AppStateEntity()
-            initialized.complete(Unit)
+            try {
+                _settings.value = settingsDao.get() ?: AppSettingsEntity()
+                _state.value = stateDao.get() ?: AppStateEntity()
+            } catch (e: Exception) {
+                Log.e("AppDataRepository", "Failed to load persisted app data; using defaults", e)
+            } finally {
+                initialized.complete(Unit)
+            }
         }
     }
 

@@ -1635,9 +1635,17 @@ class LibrePodsService: Service() {
         return serviceCoroutineScope.launch {
             appDataRepository.settings.collect { settings ->
                 bleManager.updateScanSettings(settings.bleScanMode, 0L)
-                islandWindow.updateSettings(settings)
             }
         }
+    }
+
+    private fun hasSameControlStates(
+        a: Map<ControlCommandIdentifier, ByteArray>,
+        b: Map<ControlCommandIdentifier, ByteArray>
+    ): Boolean {
+        if (a === b) return true
+        if (a.size != b.size) return false
+        return a.all { (key, value) -> b[key]?.contentEquals(value) == true }
     }
 
     fun observeAppleState(device: AppleDevice) {
@@ -1916,7 +1924,7 @@ class LibrePodsService: Service() {
                     updateDeviceNotification(device = device)
                 }
 
-                if (state.controlStates != previousState.controlStates) {
+                if (!hasSameControlStates(state.controlStates, previousState.controlStates)) {
                     Log.i(
                         TAG,
                         "control states changed for device ${device.macAddress.toRedactedString()}"

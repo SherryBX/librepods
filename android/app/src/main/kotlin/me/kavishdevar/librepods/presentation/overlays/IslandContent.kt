@@ -214,7 +214,7 @@ fun IslandContent(
     val primaryBitmap = remember(primaryImageRes, resources) {
         ImageBitmap.imageResource(resources, primaryImageRes)
     }
-    var lastTimerResetAt = remember { 0L }
+    val lastTimerResetAt = remember { longArrayOf(0L) }
 
     Box(
         modifier = Modifier
@@ -237,8 +237,8 @@ fun IslandContent(
                         while (true) {
                             awaitPointerEvent()
                             val now = SystemClock.uptimeMillis()
-                            if (now - lastTimerResetAt >= 300L) {
-                                lastTimerResetAt = now
+                            if (now - lastTimerResetAt[0] >= 300L) {
+                                lastTimerResetAt[0] = now
                                 resetTimer()
                             }
                         }
